@@ -1,0 +1,200 @@
+"""Validate, authorize, meter, execute, and trace a tool invocation."""
+
+import asyncio
+import time
+from collections import defaultdict, deque
+from collections.abc import Callable, Sequence
+from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
+
+from pydantic import BaseModel, JsonValue, ValidationError
+
+from conductor.runtime import Clock, IdGenerator
+from conductor.schemas import FaultInjection, Specialist, TraceEvent, TraceStatus, TraceType
+from conductor.tools.approval import (
+    ApprovalKey,
+    ApprovalRequired,
+    ApprovalSource,
+    approved_call,
+    arguments_hash,
+)
+from conductor.tools.registry import Execution, Registration, ToolRegistry
+from conductor.tools.schemas import ToolError, ToolFailure
+from conductor.trace.recorder import TraceRecorder
+from conductor.trace.redaction import safe_trace
+
+
+@dataclass(frozen=True)
+class Invocation:
+    task_id: str
+    subtask_id: str
+    specialist: Specialist
+    attempt: int = 1
+    parent_id: str | None = None
+    fault: FaultInjection | None = None
+    run_index: int = 0
+
+
+class ToolExecutor:
+    def __init__(
+        self,
+        registry: ToolRegistry,
+        recorder: TraceRecorder,
+        clock: Clock,
+        ids: IdGenerator,
+        *,
+        approvals: ApprovalSource | None = None,
+        max_calls: int = 6,
+        monotonic: Callable[[], float] = time.monotonic,
+        timeout: Callable[[float], AbstractAsyncContextManager[object]] = asyncio.timeout,
+        fault: FaultInjection | None = None,
+        secrets: Sequence[str] = (),
+    ) -> None:
+        if max_calls < 1:
+            raise ValueError("The tool call cap must be positive")
+        self.registry = registry
+        self._recorder = recorder
+        self._clock = clock
+        self._ids = ids
+        self._approvals = approvals
+        self._max_calls = max_calls
+        self._time = monotonic
+        self._timeout = timeout
+        self._fault = fault
+        self._secrets = tuple(secret for secret in secrets if secret)
+        self._windows: dict[tuple[str, str], deque[float]] = defaultdict(deque)
+        self._attempts: dict[tuple[str, str, int], int] = defaultdict(int)
+        self._faults_used: set[tuple[str, str, str]] = set()
+        self._sequence: dict[str, int] = defaultdict(int)
+
+    def _charge(self, context: Invocation, entry: Registration) -> None:
+        attempt = (context.task_id, context.subtask_id, context.attempt)
+        if self._attempts[attempt] >= self._max_calls:
+            raise ToolFailure("tool_call_limit", "Subtask attempt has used its tool call budget.")
+        history = self._windows[context.task_id, entry.metadata.name]
+        now = self._time()
+        while history and history[0] <= now - 60:
+            history.popleft()
+        if len(history) >= entry.metadata.rate_limit:
+            raise ToolFailure(
+                "rate_limit", "Task has reached this tool's rate limit.", retryable=True
+            )
+        history.append(now)
+        self._attempts[attempt] += 1
+
+    async def _run(
+        self, context: Invocation, entry: Registration, arguments: BaseModel, execution: Execution
+    ) -> BaseModel:
+        fault = context.fault or self._fault
+        if fault is not None and fault.tool == entry.metadata.name:
+            key = (context.task_id, fault.tool, fault.mode)
+            if fault.mode == "empty_result":
+                if entry.empty is None:
+                    raise ToolFailure("empty_result", "Tool has no empty result.", retryable=True)
+                return entry.empty(arguments)
+            if fault.mode == "error_always" or key not in self._faults_used:
+                self._faults_used.add(key)
+                if fault.mode == "timeout_once":
+                    raise TimeoutError
+                raise ToolFailure("injected_error", "Injected tool failure.", retryable=True)
+        return await entry.handler(arguments, execution)
+
+    async def invoke(
+        self, context: Invocation, name: str, arguments: dict[str, JsonValue]
+    ) -> BaseModel:
+        started = self._time()
+        entry = self.registry._get(name)
+        status = TraceStatus.ERROR
+        output: JsonValue = None
+        approval_id = None
+        error: ToolError | None = None
+        try:
+            if entry is None:
+                raise ToolFailure("unknown_tool", "Tool is not registered.")
+            metadata = entry.metadata
+            if context.specialist not in metadata.allowed_specialists:
+                raise ToolFailure("forbidden_tool", "Specialist is not allowed to call this tool.")
+            try:
+                validated = metadata.input_schema.model_validate(arguments)
+            except ValidationError:
+                raise ToolFailure(
+                    "invalid_input", "Arguments failed tool schema validation."
+                ) from None
+            if metadata.sensitive:
+                key = ApprovalKey(
+                    context.task_id, context.subtask_id, name, arguments_hash(validated)
+                )
+                approval_id = approved_call(self._approvals, key, metadata.input_schema)
+                if approval_id is None:
+                    raise ApprovalRequired(key, validated.model_dump(mode="json"))
+            self._charge(context, entry)
+            deadline = started + metadata.timeout_s
+
+            def check_deadline() -> None:
+                if self._time() >= deadline:
+                    raise TimeoutError
+
+            check_deadline()
+            async with self._timeout(max(0, deadline - self._time())):
+                result = await self._run(
+                    context,
+                    entry,
+                    validated,
+                    Execution(approval_id, check_deadline, context.run_index),
+                )
+                result = metadata.output_schema.model_validate(result.model_dump())
+            output = result.model_dump(mode="json")
+            status = TraceStatus.OK
+            return result
+        except ApprovalRequired:
+            status = TraceStatus.ESCALATED
+            output = {"trigger": "sensitive_tool"}
+            raise
+        except asyncio.CancelledError:
+            output = {"error": "cancelled"}
+            raise
+        except TimeoutError:
+            error = ToolError(error="timeout", message="Tool timed out.", retryable=True)
+        except ToolFailure as failure:
+            error = failure.result
+        except Exception:
+            error = ToolError(error="tool_error", message="Tool could not complete its operation.")
+        finally:
+            if error is not None:
+                output = error.model_dump(mode="json")
+            self._sequence[context.task_id] += 1
+            # Outbox reads may contain an email body inside the serialized artifact.
+            path = arguments.get("path")
+            if name == "read_file" and isinstance(path, str):
+                parts = path.replace("\\", "/").casefold().split("/")
+                first = next((part for part in parts if part not in ("", ".")), "")
+                if first == "outbox" and status == TraceStatus.OK:
+                    output = {"content": "[redacted outbox content]"}
+            meta: dict[str, JsonValue] = {
+                "subtask_id": context.subtask_id,
+                "attempt": context.attempt,
+            }
+            if approval_id is not None:
+                meta["approval_id"] = approval_id
+            self._recorder.record(
+                TraceEvent(
+                    id=self._ids.new_id(),
+                    task_id=context.task_id,
+                    parent_id=context.parent_id,
+                    seq=self._sequence[context.task_id],
+                    ts=self._clock.now(),
+                    type=TraceType.TOOL_CALL,
+                    agent=context.specialist,
+                    name=name if entry is not None else "unknown_tool",
+                    status=status,
+                    input=safe_trace(arguments, self._secrets),
+                    output=safe_trace(output, self._secrets),
+                    latency_ms=max(0, (self._time() - started) * 1000),
+                    tokens_in=0,
+                    tokens_out=0,
+                    cost_usd=0,
+                    meta=meta,
+                )
+            )
+        assert error is not None
+        return error
