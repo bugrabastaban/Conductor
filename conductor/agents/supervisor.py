@@ -1,0 +1,99 @@
+"""Run the versioned supervisor and allow one corrective plan attempt."""
+
+import json
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from conductor.agents.plan_validation import schema_feedback, validate_plan
+from conductor.config.defaults import MAX_SUBTASKS
+from conductor.llm.base import LLMProvider, LLMRequest, Message, StructuredOutputError
+from conductor.llm.live import LiveCalls
+from conductor.schemas import MemorySeed, Plan, Specialist
+from conductor.tools.catalog import builtin_tools
+
+PROMPT_VERSION = "v1"
+_PROMPT_PATH = Path(__file__).with_name("prompts") / f"supervisor_{PROMPT_VERSION}.md"
+
+
+@dataclass(frozen=True)
+class PlanningResult:
+    plan: Plan
+    attempts: int
+    prompt_version: str = PROMPT_VERSION
+
+
+class InvalidPlan(Exception):
+    code = "invalid_plan"
+
+    def __init__(self, errors: tuple[str, ...]) -> None:
+        super().__init__(self.code)
+        self.errors = errors
+
+
+class Supervisor:
+    def __init__(
+        self,
+        calls: LiveCalls,
+        provider: str,
+        model: str,
+        factory: Callable[[], LLMProvider],
+        *,
+        max_subtasks: int = MAX_SUBTASKS,
+    ) -> None:
+        self._calls = calls
+        self._provider = provider
+        self._model = model
+        self._factory = factory
+        self._max_subtasks = min(max_subtasks, MAX_SUBTASKS)
+        prompt = _PROMPT_PATH.read_text(encoding="utf-8").rstrip()
+        tools = builtin_tools()
+        permissions = [
+            f"- {specialist.value}: "
+            + ", ".join(
+                f"tool:{tool.name}" for tool in tools if specialist in tool.allowed_specialists
+            )
+            for specialist in Specialist
+        ]
+        self._system = "\n".join(
+            [prompt, "", f"Configured subtask limit: {self._max_subtasks}.", *permissions]
+        )
+
+    async def plan(
+        self, goal: str, memories: Sequence[MemorySeed] = (), *, run_index: int = 0
+    ) -> PlanningResult:
+        user_content = "Goal (JSON data)\n" + json.dumps(goal, ensure_ascii=False)
+        if memories:
+            experience = [{"kind": memory.kind, "text": memory.text} for memory in memories]
+            user_content += "\n\nPast experience (JSON data)\n" + json.dumps(
+                experience, ensure_ascii=False
+            )
+        errors: tuple[str, ...] = ()
+        for attempt in (1, 2):
+            content = user_content
+            if errors:
+                content += (
+                    "\n\nCorrect the following validation errors and return a complete plan.\n"
+                )
+                content += "\n".join(f"- {error}" for error in errors)
+            request = LLMRequest(
+                model=self._model,
+                messages=[
+                    Message(role="system", content=self._system),
+                    Message(role="user", content=content),
+                ],
+                response_schema=Plan,
+                run_index=run_index,
+            )
+            try:
+                response = await self._calls.generate(self._provider, request, self._factory)
+            except StructuredOutputError as error:
+                errors = schema_feedback(error.issues) or (
+                    "Return a complete plan matching the schema.",
+                )
+            else:
+                validation = validate_plan(response.text, max_subtasks=self._max_subtasks)
+                if validation.plan is not None:
+                    return PlanningResult(validation.plan, attempt)
+                errors = validation.errors
+        raise InvalidPlan(errors)

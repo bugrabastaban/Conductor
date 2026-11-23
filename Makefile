@@ -1,6 +1,7 @@
-.PHONY: setup lint test up down run-backend
+.PHONY: setup lint test up down run-backend run-cli
 
 export UV_CACHE_DIR ?= $(CURDIR)/.cache/uv
+unexport ARGS
 
 setup:
 	uv sync --locked --group spikes
@@ -22,3 +23,7 @@ down:
 
 run-backend:
 	uv run --locked uvicorn conductor.api.main:app --reload
+
+run-cli: export CONDUCTOR_CLI_ARGS := $(value ARGS)
+run-cli:
+	@uv run --offline --no-sync --no-env-file python -m conductor.cli

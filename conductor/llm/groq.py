@@ -5,7 +5,13 @@ from typing import Any
 
 import httpx
 
-from conductor.llm.base import LLMRequest, LLMResponse, ProviderError, ToolCall
+from conductor.llm.base import (
+    LLMRequest,
+    LLMResponse,
+    ProviderError,
+    StructuredOutputError,
+    ToolCall,
+)
 
 
 def _strict_schema(node: dict[str, Any]) -> None:
@@ -34,6 +40,8 @@ class GroqProvider:
     async def generate(self, request: LLMRequest) -> LLMResponse:
         try:
             return await self._generate(request)
+        except StructuredOutputError:
+            raise
         except httpx.RequestError:
             raise RuntimeError("Provider transport failed") from None
         except (ValueError, KeyError, TypeError, IndexError, AttributeError):
@@ -67,13 +75,18 @@ class GroqProvider:
         data = response.json()
         choice = data["choices"][0]
         if choice["finish_reason"] not in ("stop", "tool_calls"):
+            if request.response_schema is not None:
+                raise StructuredOutputError.incomplete()
             raise ValueError("Groq returned an incomplete response")
         message = choice["message"]
         if message.get("refusal"):
             raise ValueError("Groq refused the request")
+        text = message.get("content") or ""
+        if request.response_schema is not None and not text:
+            raise StructuredOutputError.incomplete()
         usage = data.get("usage") or {}
         return LLMResponse(
-            text=message.get("content") or "",
+            text=text,
             tool_calls=[
                 ToolCall(
                     name=t["function"]["name"], arguments=json.loads(t["function"]["arguments"])

@@ -4,7 +4,13 @@ import httpx
 from google import genai
 from google.genai import errors, types
 
-from conductor.llm.base import LLMRequest, LLMResponse, ProviderError, ToolCall
+from conductor.llm.base import (
+    LLMRequest,
+    LLMResponse,
+    ProviderError,
+    StructuredOutputError,
+    ToolCall,
+)
 
 
 class GeminiProvider:
@@ -15,6 +21,8 @@ class GeminiProvider:
     async def generate(self, request: LLMRequest) -> LLMResponse:
         try:
             return await self._generate(request)
+        except StructuredOutputError:
+            raise
         except httpx.RequestError:
             raise RuntimeError("Provider transport failed") from None
         except (ValueError, KeyError, TypeError, IndexError, AttributeError):
@@ -78,7 +86,12 @@ class GeminiProvider:
             not response.candidates
             or response.candidates[0].finish_reason != types.FinishReason.STOP
         ):
+            if request.response_schema is not None:
+                raise StructuredOutputError.incomplete()
             raise ValueError("Gemini returned an incomplete response")
+        text = response.text or ""
+        if request.response_schema is not None and not text:
+            raise StructuredOutputError.incomplete()
         usage = response.usage_metadata
         total = usage.total_token_count if usage else None
         prompt = usage.prompt_token_count if usage else None
@@ -86,7 +99,7 @@ class GeminiProvider:
         if total is not None and prompt is not None:
             output = total - prompt
         return LLMResponse(
-            text=response.text or "",
+            text=text,
             tool_calls=[
                 ToolCall(name=f.name or "", arguments=f.args or {})
                 for f in response.function_calls or []

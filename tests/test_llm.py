@@ -12,6 +12,7 @@ from conductor.llm.base import (
     LLMResponse,
     Message,
     ProviderError,
+    StructuredOutputError,
     ToolDefinition,
 )
 from conductor.llm.gemini import GeminiProvider
@@ -222,8 +223,11 @@ def test_adapter_uses_native_schema_and_single_transport_attempt(provider, scena
             asyncio.run(call)
         assert error.value.status == 429 and error.value.retry_after == "7"
     elif scenario != "success":
-        with pytest.raises(ValueError):
+        with pytest.raises(StructuredOutputError) as error:
             asyncio.run(call)
+        assert error.value.issues[0].code == (
+            "missing" if scenario == "invalid" else "incomplete_response"
+        )
     else:
         result = asyncio.run(call)
         assert (result.text, result.tokens_in, result.tokens_out) == (content, 2, 3)

@@ -1,9 +1,31 @@
 """Provider-neutral requests, results and errors for a single upstream attempt."""
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, Literal, Protocol, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+
+@dataclass(frozen=True)
+class SchemaIssue:
+    location: tuple[str | int, ...]
+    code: str
+
+
+class StructuredOutputError(ValueError):
+    def __init__(self, issues: tuple[SchemaIssue, ...]) -> None:
+        super().__init__("Provider output failed response schema validation")
+        self.issues = issues
+
+    @classmethod
+    def from_validation_error(cls, error: ValidationError) -> Self:
+        issues = error.errors(include_input=False, include_context=False, include_url=False)
+        return cls(tuple(SchemaIssue(issue["loc"], issue["type"]) for issue in issues))
+
+    @classmethod
+    def incomplete(cls) -> Self:
+        return cls((SchemaIssue((), "incomplete_response"),))
 
 
 class Message(BaseModel):
@@ -54,8 +76,8 @@ class LLMResponse(CallResult):
         if request.response_schema is not None:
             try:
                 request.response_schema.model_validate_json(self.text)
-            except ValidationError:
-                raise ValueError("Provider output failed response schema validation") from None
+            except ValidationError as error:
+                raise StructuredOutputError.from_validation_error(error) from None
         return self
 
 

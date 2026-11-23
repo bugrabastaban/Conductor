@@ -8,9 +8,10 @@ from typing import Protocol
 from conductor.config.settings import Settings
 from conductor.llm.live import LiveCalls
 from conductor.runtime import Clock, IdGenerator
-from conductor.schemas import FaultInjection, Specialist, Tool
+from conductor.schemas import FaultInjection
 from conductor.tools.approval import ApprovalSource
 from conductor.tools.calculator import calculate
+from conductor.tools.catalog import builtin_tools
 from conductor.tools.executor import ToolExecutor
 from conductor.tools.fetch import Fetcher
 from conductor.tools.fixtures import Fixtures
@@ -43,7 +44,7 @@ def register_builtins(
     search: SearchProvider, pages: PageProvider, workspace: Workspace
 ) -> ToolRegistry:
     registry = ToolRegistry()
-    researcher, analyst, writer = Specialist.RESEARCHER, Specialist.ANALYST, Specialist.WRITER
+    metadata = {tool.name: tool for tool in builtin_tools()}
 
     async def web_search(arguments: SearchInput, execution: Execution) -> SearchOutput:
         return await search.search(arguments.query, run_index=execution.run_index)
@@ -74,79 +75,35 @@ def register_builtins(
         return SendEmailOutput(id=identifier, path=path)
 
     registry.register(
-        Tool(
-            name="web_search",
-            description="Search for public web sources.",
-            input_schema=SearchInput,
-            output_schema=SearchOutput,
-            allowed_specialists={researcher},
-            sensitive=False,
-        ),
+        metadata["web_search"],
         SearchInput,
         web_search,
         empty=lambda _: SearchOutput(results=[]),
     )
     registry.register(
-        Tool(
-            name="fetch_url",
-            description="Read text from a public HTTP(S) page.",
-            input_schema=FetchInput,
-            output_schema=FetchOutput,
-            allowed_specialists={researcher},
-            sensitive=False,
-            timeout_s=10,
-        ),
+        metadata["fetch_url"],
         FetchInput,
         fetch_url,
         empty=lambda request: FetchOutput(url=request.url, text=""),
     )
     registry.register(
-        Tool(
-            name="calculator",
-            description="Evaluate bounded arithmetic.",
-            input_schema=CalculatorInput,
-            output_schema=CalculatorOutput,
-            allowed_specialists={analyst},
-            sensitive=False,
-            timeout_s=5,
-        ),
+        metadata["calculator"],
         CalculatorInput,
         calculator,
     )
     registry.register(
-        Tool(
-            name="read_file",
-            description="Read a small UTF-8 workspace file.",
-            input_schema=ReadFileInput,
-            output_schema=ReadFileOutput,
-            allowed_specialists={analyst, writer},
-            sensitive=False,
-        ),
+        metadata["read_file"],
         ReadFileInput,
         read_file,
         empty=lambda _: ReadFileOutput(content=""),
     )
     registry.register(
-        Tool(
-            name="write_file",
-            description="Write a small UTF-8 workspace file.",
-            input_schema=WriteFileInput,
-            output_schema=WriteFileOutput,
-            allowed_specialists={writer},
-            sensitive=False,
-        ),
+        metadata["write_file"],
         WriteFileInput,
         write_file,
     )
     registry.register(
-        Tool(
-            name="send_email",
-            description="Prepare a simulated email in the workspace outbox after approval.",
-            input_schema=SendEmailInput,
-            output_schema=SendEmailOutput,
-            allowed_specialists={writer},
-            sensitive=True,
-        ),
+        metadata["send_email"],
         SendEmailInput,
         send_email,
     )
