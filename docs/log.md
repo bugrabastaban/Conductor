@@ -1,5 +1,5 @@
 # Work log
 
-- Done — Prepared the T00 scaffold, seven experimental spikes and manual results templates.
-- Blocked — Spike runs, account quotas and provider choices await the manual T00 steps.
-- Next — Record the results and choices in `docs/spikes.md` and `docs/budget.md` to close T00.
+- Done — Finalized T00 spike results and dashboard quotas. Selected `gemini-3.5-flash-lite` as the main LLM, `openai/gpt-oss-120b` as the second LLM, and local `all-MiniLM-L6-v2` for embeddings. [Spike results](spikes.md) [Call budget](budget.md)
+- Blocked — None for T00 documentation. Forced termination was not independently confirmed in s4, and the live quota probe was skipped.
+- Next — Wait for approval before starting T01.

@@ -4,35 +4,33 @@
 
 Run `make setup` at the repository root. Create free-tier keys using the provider
 dashboards, then fill in the existing `.env` using the names in `.env.example`.
-Use the dashboard to confirm model availability and record the account limits in
-the quota table below and in [budget.md](budget.md).
+Check model availability and account limits in your provider dashboards before
+rerunning a live spike. [T00 call budget](budget.md)
 
 | Variable | What to enter |
 | --- | --- |
 | `GEMINI_API_KEY` | [Google AI Studio API key](https://aistudio.google.com/api-keys) |
-| `GEMINI_MODEL` | A free-tier Flash or Flash-Lite model with structured output. One candidate is [`gemini-3.1-flash-lite`](https://aistudio.google.com/docs/models/gemini-3.1-flash-lite). |
-| `GEMINI_EMBEDDING_MODEL` | A free-tier text embedding model such as [`gemini-embedding-001`](https://aistudio.google.com/docs/embeddings). |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` |
+| `GEMINI_EMBEDDING_MODEL` | A free-tier Gemini text embedding model for rerunning s6. [Gemini embeddings](https://aistudio.google.com/docs/embeddings) |
 | `GROQ_API_KEY` | [GroqCloud API key](https://console.groq.com/keys) |
-| `GROQ_MODEL` | A model that supports strict JSON schema on your free tier. One candidate is [`openai/gpt-oss-20b`](https://console.groq.com/docs/structured-outputs). |
+| `GROQ_MODEL` | `openai/gpt-oss-120b` |
 | `TAVILY_API_KEY` | [Tavily dashboard API key](https://app.tavily.com/) |
 | `SPIKE_POSTGRES_DSN` | Connection URL for the disposable Postgres database below. |
 
 ## Commands and observations
 
+Results are from the manual T00 runs. The commands reproduce each spike.
+
 | Spike | Command from repository root | Result | Decision |
 | --- | --- | --- | --- |
-| s1 Gemini structured output | `uv run --no-sync --env-file .env python -m spikes.s1_gemini_structured` | Pending. Record model, latency, parsed fields and token usage. | Pending |
-| s2 Groq structured output | `uv run --no-sync --env-file .env python -m spikes.s2_groq_structured` | Pending. Record model, latency, parsed fields and token usage. | Pending |
-| s3 Tavily search | `uv run --no-sync --env-file .env python -m spikes.s3_tavily_search` | Pending. Record result count, relevance and latency. | Pending |
-| s4 LangGraph restart | Run the pause, terminate and resume sequence below. | Pending. Record both PIDs, the thread ID, the interrupt and the resumed result. | Pending |
-| s5 LangGraph fan-out | `uv run --no-sync --no-env-file python -m spikes.s5_langgraph_parallel` | Pending. Expect `peak_active: 2` and `joined: [1, 2, 3]`. Record elapsed time and branch events. | Pending |
-| s6 Embeddings | `uv run --no-sync --env-file .env python -m spikes.s6_embeddings` | Pending. Record both models' dimensions, elapsed time and related/unrelated cosine scores. | Pending |
-| s7 Quota probe | Optional live command below. Consult the dashboards for quotas. | Pending dashboard observations. | Pending |
-
-The first local embedding run may download Chroma's all-MiniLM-L6-v2 model. Use
-`--option local` to rerun the local candidate alone and record cold and warm timing
-separately. Both candidates should rank the two sentences about a cat above the
-cat and train pair. [Chroma embedding documentation](https://docs.trychroma.com/docs/embeddings/embedding-functions)
+| s1 Gemini structured output | `uv run --no-sync --env-file .env python -m spikes.s1_gemini_structured` | **PASS.** `gemini-3.5-flash-lite` took 2.445 s and reported 18 prompt tokens, 28 output tokens, and 46 total tokens. | Main LLM |
+| s2 Groq structured output | `uv run --no-sync --env-file .env python -m spikes.s2_groq_structured` | **PASS.** `openai/gpt-oss-120b` took 1.243 s and reported 210 prompt tokens, 156 completion tokens, and 366 total tokens. | Second LLM |
+| s3 Tavily search | `uv run --no-sync --env-file .env python -m spikes.s3_tavily_search` | **PASS.** 3 relevant results in 1.692 s. | Tavily basic search |
+| s4 LangGraph PostgreSQL checkpoint | [Pause and resume sequence](#s4-postgres-restart) | **PASS for cross-process resume.** Thread `t00-restart-1` paused in PID `17108` (2.876 s) and resumed in PID `9860` (0.042 s) with `approved=true`. | Forced termination was not independently confirmed. |
+| s5 LangGraph fan-out | `uv run --no-sync --no-env-file python -m spikes.s5_langgraph_parallel` | **PASS.** `peak_active=2`, `joined=[1,2,3]`, elapsed 0.417 s. | Use `Send` for bounded fan-out. |
+| s6 Gemini embeddings | `uv run --no-sync --env-file .env python -m spikes.s6_embeddings --option gemini` | **PASS.** 3072 dimensions in 2.713 s. Related cosine 0.8419, unrelated cosine 0.5867. | Comparison candidate |
+| s6 Local MiniLM embeddings | `uv run --no-sync --no-env-file python -m spikes.s6_embeddings --option local` | **PASS.** 384 dimensions. First run 13.790 s including model download, second run 0.711 s. Related cosine 0.6592, unrelated cosine 0.1002. | Select local `all-MiniLM-L6-v2`. |
+| s7 Quota probe | [Optional live command](#s7-quotas) | Dashboard limits recorded. The live quota probe was skipped. | Use dashboard values for T00 planning. |
 
 ### s4 Postgres restart
 
@@ -69,10 +67,16 @@ container and its checkpoint data are disposable. [Postgres image](https://hub.d
 
 ### s7 Quotas
 
-Record limits from your provider dashboards. If you later choose to sample on a
-free-tier account with at least six requests available, explicitly opt in for
-one provider at a time. Replace `RPM_CAP` with an integer at or below the
-account's documented RPM. Use `gemini`, `groq` or `tavily` for `--provider`.
+| Provider, model, or plan | Dashboard RPM | Dashboard RPD | Dashboard TPM | Dashboard credits | Source |
+| --- | --- | --- | --- | --- | --- |
+| Gemini `gemini-3.5-flash-lite` | 15 | 500 | 30,000 | — | User observation. [AI Studio rate limits](https://aistudio.google.com/rate-limit) |
+| Groq `openai/gpt-oss-120b` | 30 | 1,000 | 8,000 | — | User observation. The values match the published Free Plan model row, checked 2026-11-23. [GroqCloud limits](https://console.groq.com/settings/limits) [Groq rate limits](https://console.groq.com/docs/rate-limits) |
+| Tavily Researcher Free, basic search | Unreported | Unreported | — | 100 credits, reset period unreported | User observation. [Tavily dashboard](https://app.tavily.com/) |
+
+If you later choose to sample on a free-tier account with at least six requests
+available, explicitly opt in for one provider at a time. Replace `RPM_CAP` with
+an integer at or below the account's documented RPM. Use `gemini`, `groq` or
+`tavily` for `--provider`.
 
 ```text
 uv run --no-sync --env-file .env python -m spikes.s7_quota_probe --live --provider gemini --max-rpm RPM_CAP
@@ -84,16 +88,10 @@ prints any rate-limit headers. Its highest accepted sample RPM describes the
 spacing of a successful pair of requests. Use the dashboard for sustained and
 daily limits.
 
-| Provider | Model/API and free-tier plan | Console RPM | Console daily or monthly limits | Source and date checked |
-| --- | --- | --- | --- | --- |
-| Gemini | Pending | Pending | Pending | [AI Studio rate limits](https://aistudio.google.com/rate-limit) |
-| Groq | Pending | Pending | Pending | [GroqCloud limits](https://console.groq.com/settings/limits) |
-| Tavily | Basic search, plan pending | Pending | Pending | [Tavily dashboard](https://app.tavily.com/) |
-
 ## Provider decisions
 
-| Role | Human choice | Why |
+| Role | User selection | T00 evidence |
 | --- | --- | --- |
-| Main LLM | Pending | |
-| Second LLM | Pending | |
-| Embeddings | Pending | |
+| Main LLM | `gemini-3.5-flash-lite` | s1 structured output and token usage |
+| Second LLM | `openai/gpt-oss-120b` | s2 structured output and token usage |
+| Embeddings | Local `all-MiniLM-L6-v2` | s6 ranked the related pair higher and ran locally after the initial model download |
