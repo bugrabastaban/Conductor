@@ -11,3 +11,7 @@
 - Done — Implemented the six T02 tools, shared Tavily calls, fictional fixtures, the executor approval gate, and redacted in-memory traces.
 - Blocked — The live Tavily search and public page fetch require human execution. [T02 verification](t02-verification.md)
 - Next — Review T02 acceptance before starting T03.
+
+- Done — Implemented T03 supervisor planning, deterministic plan validation and ordering, and the planning CLI.
+- Blocked — The four live planning checks require human execution. [T03 verification](t03-verification.md)
+- Next — Review T03 acceptance before starting T04.
