@@ -7,3 +7,7 @@
 - Done — Added the T01 backend foundation, including environment settings, Postgres startup table creation, and the health endpoint.
 - Blocked — The live structured request and cache-hit check requires human execution. [T01 verification](t01-verification.md)
 - Next — Finish reviewing T01 acceptance before starting T02.
+
+- Done — Implemented the six T02 tools, shared Tavily calls, fictional fixtures, the executor approval gate, and redacted in-memory traces.
+- Blocked — The live Tavily search and public page fetch require human execution. [T02 verification](t02-verification.md)
+- Next — Review T02 acceptance before starting T03.
