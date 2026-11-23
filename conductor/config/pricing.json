@@ -1,0 +1,10 @@
+{
+  "gemini-3.5-flash-lite": {
+    "input_usd_per_million": 0.30,
+    "output_usd_per_million": 2.50
+  },
+  "openai/gpt-oss-120b": {
+    "input_usd_per_million": 0.15,
+    "output_usd_per_million": 0.60
+  }
+}

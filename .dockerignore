@@ -1,0 +1,8 @@
+*
+!Dockerfile
+!pyproject.toml
+!uv.lock
+!conductor/
+!conductor/**
+**/__pycache__
+**/*.py[cod]

@@ -2,7 +2,16 @@
 name = "conductor"
 version = "0.0.0"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "fastapi==0.165.0",
+    "google-genai==3.6.1",
+    "httpx==0.28.1",
+    "psycopg[binary]==3.3.9",
+    "pydantic==2.14.4",
+    "pydantic-settings==2.16.3",
+    "sqlalchemy==2.0.58",
+    "uvicorn==0.54.0",
+]
 
 [dependency-groups]
 dev = [
@@ -12,12 +21,8 @@ dev = [
 ]
 spikes = [
     "chromadb==1.5.9",
-    "google-genai==3.6.1",
-    "httpx==0.28.1",
     "langgraph==1.2.24",
     "langgraph-checkpoint-postgres==3.2.1",
-    "psycopg[binary]==3.3.9",
-    "pydantic==2.14.4",
 ]
 
 [tool.ruff]
