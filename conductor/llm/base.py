@@ -1,0 +1,85 @@
+"""Provider-neutral requests, results and errors for a single upstream attempt."""
+
+from collections.abc import Sequence
+from typing import Any, Literal, Protocol, Self
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+
+class Message(BaseModel):
+    role: Literal["system", "user", "assistant"]
+    content: str
+
+
+class ToolDefinition(BaseModel):
+    name: str
+    description: str
+    parameters: dict[str, Any]
+
+
+class LLMRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    model: str = Field(min_length=1)
+    messages: list[Message] = Field(min_length=1)
+    tools: list[ToolDefinition] = Field(default_factory=list)
+    temperature: float = 0.0
+    run_index: int = Field(default=0, ge=0)
+    response_schema: type[BaseModel] | None = Field(default=None, exclude=True)
+
+
+class ToolCall(BaseModel):
+    name: str = Field(min_length=1)
+    arguments: dict[str, Any]
+
+
+class CallResult(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+    latency_ms: int = Field(default=0, ge=0)
+    cached: bool = False
+
+
+class LLMResponse(CallResult):
+    text: str = ""
+    tool_calls: list[ToolCall] = Field(default_factory=list)
+    tokens_in: int | None = Field(default=None, ge=0)
+    tokens_out: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def require_content(self) -> Self:
+        if not self.text and not self.tool_calls:
+            raise ValueError("Provider returned no content")
+        return self
+
+    def validated(self, request: LLMRequest) -> Self:
+        if request.response_schema is not None:
+            try:
+                request.response_schema.model_validate_json(self.text)
+            except ValidationError:
+                raise ValueError("Provider output failed response schema validation") from None
+        return self
+
+
+class ProviderError(RuntimeError):
+    def __init__(self, status: int, retry_after: str | None = None) -> None:
+        super().__init__(f"Provider returned HTTP {status}")
+        self.status = status
+        self.retry_after = retry_after
+
+
+class LLMProvider(Protocol):
+    async def generate(self, request: LLMRequest) -> LLMResponse: ...
+
+
+class FakeLLM:
+    def __init__(self, script: Sequence[LLMResponse | Exception]) -> None:
+        self._script = iter(script)
+        self.requests: list[LLMRequest] = []
+
+    async def generate(self, request: LLMRequest) -> LLMResponse:
+        self.requests.append(request.model_copy(deep=True))
+        item = next(self._script, None)
+        if item is None:
+            raise AssertionError("FakeLLM script exhausted")
+        if isinstance(item, Exception):
+            raise item
+        return item.model_copy(deep=True).validated(request)
