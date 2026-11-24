@@ -13,5 +13,9 @@
 - Next — Review T02 acceptance before starting T03.
 
 - Done — Implemented T03 supervisor planning, deterministic plan validation and ordering, and the planning CLI.
-- Blocked — The four live planning checks require human execution. [T03 verification](t03-verification.md)
-- Next — Review T03 acceptance before starting T04.
+- Verified — The owner accepted four structurally valid live plans and the 172-test T03 suite. Minor semantic planning weaknesses are deferred to evaluation. [T03 verification](t03-verification.md)
+- Next — T03 accepted for use in T04.
+
+- Done — Added checkpointed graph execution, bounded parallel specialists, durable task lifecycle endpoints and the run CLI. Verified offline execution and cross-process PostgreSQL checkpoint reads. [T04 verification](t04-verification.md)
+- Temporary deviations — Until T06, a low-confidence plan fails with `approval_required`. Gated email remains unexecuted and is recorded separately from an unattempted declaration. A verified report can be delivered with a warning. Blocked dependencies fail the task with any verified partial report.
+- Next — Owner runs the live fixture-mode demo and reviews T04 before approving further work.
