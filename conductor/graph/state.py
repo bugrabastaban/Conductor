@@ -3,9 +3,18 @@
 from typing import Annotated, TypedDict
 
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, JsonValue
 
-from conductor.schemas import MemorySeed, Plan, Specialist, Subtask, SubtaskStatus
+from conductor.schemas import (
+    MemorySeed,
+    Plan,
+    Review,
+    ReviewCriteria,
+    ReviewCriterion,
+    Specialist,
+    Subtask,
+    SubtaskStatus,
+)
 
 
 class Usage(BaseModel):
@@ -28,6 +37,12 @@ class Outcome(BaseModel):
     status: SubtaskStatus
     result: SpecialistResult
     attempt: int = 1
+    failures: int = 0
+    review: Review | None = None
+    revision_excerpt: str | None = None
+    error: str | None = None
+    gated: bool = False
+    evidence: list[dict[str, JsonValue]] = Field(default_factory=list)
     review_cycles: int = 0
     feedback: str | None = None
     warnings: list[str] = Field(default_factory=list)
@@ -50,7 +65,8 @@ class State(TypedDict, total=False):
     plan: Plan
     planning_usage: Usage
     claimed: list[str]
-    outcomes: Annotated[dict[str, Outcome], merge_results]
+    outcomes: dict[str, Outcome]
+    history: Annotated[dict[str, Outcome], merge_results]
     warnings: list[str]
     totals: Usage
     result: str | None
@@ -63,6 +79,15 @@ class Job(BaseModel):
     subtask: Subtask
     dependencies: dict[str, SpecialistResult]
     terminal: bool
+    attempt: int = 1
+    failures: int = 0
+    review_cycles: int = 0
+    feedback: str | None = None
+    gated: bool = False
+    previous_output: str | None = None
+    prior_evidence: list[dict[str, JsonValue]] = Field(default_factory=list)
+    dependency_evidence: dict[str, list[dict[str, JsonValue]]] = Field(default_factory=dict)
+    candidate: Outcome | None = None
 
 
 def checkpoint_serializer() -> JsonPlusSerializer:
@@ -76,6 +101,9 @@ def checkpoint_serializer() -> JsonPlusSerializer:
         SubtaskStatus,
         Specialist,
         MemorySeed,
+        Review,
+        ReviewCriteria,
+        ReviewCriterion,
     )
     return JsonPlusSerializer(
         allowed_msgpack_modules=[(model.__module__, model.__name__) for model in models]

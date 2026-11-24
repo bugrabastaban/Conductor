@@ -106,6 +106,8 @@ class ToolExecutor:
         arguments: JsonValue,
         *,
         within_loop_budget: bool = True,
+        observe: Callable[[TraceEvent], None] | None = None,
+        previously_gated: bool = False,
     ) -> BaseModel:
         started = self._time()
         entry = self.registry._get(name)
@@ -130,6 +132,10 @@ class ToolExecutor:
                     "invalid_input", "Arguments failed tool schema validation."
                 ) from None
             if metadata.sensitive:
+                if previously_gated:
+                    raise ToolFailure(
+                        "action_blocked", "Sensitive action already gated for this subtask."
+                    )
                 key = ApprovalKey(
                     context.task_id, context.subtask_id, name, arguments_hash(validated)
                 )
@@ -185,25 +191,26 @@ class ToolExecutor:
             }
             if approval_id is not None:
                 meta["approval_id"] = approval_id
-            self._recorder.record(
-                TraceEvent(
-                    id=self._ids.new_id(),
-                    task_id=context.task_id,
-                    parent_id=context.parent_id,
-                    seq=self._sequence[context.task_id],
-                    ts=self._clock.now(),
-                    type=TraceType.TOOL_CALL,
-                    agent=context.specialist,
-                    name=name if entry is not None else "unknown_tool",
-                    status=status,
-                    input=safe_trace(arguments, self._secrets),
-                    output=safe_trace(output, self._secrets),
-                    latency_ms=max(0, (self._time() - started) * 1000),
-                    tokens_in=0,
-                    tokens_out=0,
-                    cost_usd=0,
-                    meta=meta,
-                )
+            event = TraceEvent(
+                id=self._ids.new_id(),
+                task_id=context.task_id,
+                parent_id=context.parent_id,
+                seq=self._sequence[context.task_id],
+                ts=self._clock.now(),
+                type=TraceType.TOOL_CALL,
+                agent=context.specialist,
+                name=name if entry is not None else "unknown_tool",
+                status=status,
+                input=safe_trace(arguments, self._secrets),
+                output=safe_trace(output, self._secrets),
+                latency_ms=max(0, (self._time() - started) * 1000),
+                tokens_in=0,
+                tokens_out=0,
+                cost_usd=0,
+                meta=meta,
             )
+            self._recorder.record(event)
+            if observe is not None:
+                observe(event)
         assert error is not None
         return error

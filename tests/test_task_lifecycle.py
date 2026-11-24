@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy import select, update
 from sqlalchemy.orm import sessionmaker
-from test_graph import EMAIL, GOAL, REPORT, draft, finish, sub, tool, write
+from test_graph import EMAIL, GOAL, REPORT, accepted, draft, finish, sub, tool, write
 
 from conductor import cli
 from conductor.api.main import create_app
@@ -47,6 +47,7 @@ def make_app(path):
             write(REPORT + " Ask team@example.com."),
             tool("send_email", **EMAIL),
             finish(),
+            accepted(),
         ]
     )
     return create_app(
@@ -89,7 +90,7 @@ def test_cli_runs_through_api_and_persists_verified_report(tmp_path, monkeypatch
         artifact = tmp_path / "workspace" / task_id / "report.md"
         assert document["result"] == artifact.read_text()
         assert REPORT in document["result"] and "team@example.com" not in document["result"]
-        assert document["totals"]["tokens_in"] == 40 and document["totals"]["tokens_out"] == 12
+        assert document["totals"]["tokens_in"] == 50 and document["totals"]["tokens_out"] == 15
         assert client.get("/tasks", params={"status": "completed", "limit": 1}).json() == [document]
         assert client.get("/tasks", params={"cursor": task_id}).json() == []
         with app.state.sessions() as session:
@@ -134,6 +135,8 @@ def test_queue_isolation_shutdown_recovery(tmp_path):
                         await release.wait()
                     finally:
                         cancelled.set()
+                if request.response_schema.__name__ == "ReviewCriteria":
+                    return await FakeLLM([accepted()]).generate(request)
                 script = (
                     draft(sub(1))
                     if len(request.messages) == 2 and request.response_schema.__name__ == "Plan"

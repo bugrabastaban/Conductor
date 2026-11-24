@@ -1,9 +1,13 @@
 """Apply the task deadline and public-report privacy rules before workspace commits."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from hashlib import sha256
 from pathlib import Path
 
-from conductor.tools.workspace import Workspace
+from conductor.tools.schemas import ToolFailure
+from conductor.tools.workspace import Workspace, _components
 from conductor.trace.redaction import EMAIL
 
 
@@ -11,16 +15,62 @@ class TaskWorkspace(Workspace):
     def __init__(self, root: Path, check: Callable[[], None]) -> None:
         super().__init__(root)
         self.check = check
+        self._draft: ContextVar[str | None] = ContextVar("writer_draft", default=None)
+
+    @contextmanager
+    def attempt(self, subtask: str, number: int) -> Iterator[None]:
+        token = self._draft.set(f"drafts/{subtask}-{number}.md")
+        try:
+            yield
+        finally:
+            self._draft.reset(token)
+
+    def _path(self, relative: str) -> str:
+        parts = _components(relative)
+        if parts[0].casefold() == "drafts" or any("~" in part for part in parts):
+            raise ToolFailure("reserved_path", "Review drafts are private.")
+        if parts[0].casefold() == "report.md" and relative != "report.md":
+            raise ToolFailure("reserved_path", "Use the canonical report path.")
+        return relative
+
+    def read(self, relative: str, check_deadline: Callable[[], None]) -> str:
+        path = self._path(relative)
+        if path == "report.md" and (draft := self._draft.get()):
+            try:
+                return super().read(draft, check_deadline)
+            except ToolFailure as error:
+                if error.result.error != "file_not_found":
+                    raise
+        return super().read(path, check_deadline)
+
+    def candidate(self, subtask: str, number: int, expected: str) -> str:
+        data = super().read(f"drafts/{subtask}-{number}.md", self.check)
+        if not data.strip() or sha256(data.encode()).hexdigest() != expected:
+            raise ToolFailure("report_unverified", "Report draft differs from its write receipt.")
+        return data
+
+    def publish(self, subtask: str, number: int, expected: str) -> None:
+        content = self.candidate(subtask, number, expected)
+        super().write("report.md", content, self.check)
+        if super().read("report.md", self.check) != content:
+            raise ToolFailure(
+                "report_unverified", "Published report differs from reviewed content."
+            )
 
     def write(self, relative: str, content: str, check_deadline: Callable[[], None]) -> int:
         def check() -> None:
             self.check()
             check_deadline()
 
-        if Path(relative).as_posix().casefold() == "report.md" and content.strip():
+        path = self._path(relative)
+        if path == "report.md":
+            draft = self._draft.get()
+            if draft is None or not content.strip():
+                raise ToolFailure("invalid_report", "A non-empty report requires a Writer attempt.")
+            path = draft
             content = EMAIL.sub(lambda m: f"{m[1] or ''}***@{m[2]}", content)
             content = (
                 content.rstrip()
-                + "\n\n<!-- Conductor prompt versions: supervisor, researcher, analyst, writer: v1 -->\n"
+                + "\n\n<!-- Conductor prompt versions: supervisor, researcher, analyst, writer, reviewer: v1 -->\n"
             )
-        return super().write(relative, content, check)
+        return super().write(path, content, check)

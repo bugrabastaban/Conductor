@@ -21,7 +21,7 @@ def assessment(*failed):
     }
 
 
-@pytest.mark.parametrize("bits", itertools.product([False, True], repeat=4))
+@pytest.mark.parametrize("bits", list(itertools.product([False, True], repeat=4)))
 def test_rubric(bits):
     failed = [key for key, flag in zip(ReviewCriteria.model_fields, bits, strict=True) if flag]
     review = verdict(ReviewCriteria.model_validate(assessment(*failed)), 0.75)

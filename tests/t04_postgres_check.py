@@ -10,7 +10,7 @@ from psycopg import Connection
 from psycopg.rows import dict_row
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
-from test_graph import EMAIL, REPORT, draft, finish, sub, tool, write
+from test_graph import EMAIL, REPORT, accepted, draft, finish, sub, tool, write
 
 from conductor.api.main import create_app
 from conductor.config.settings import Settings
@@ -43,6 +43,8 @@ def main():
 
     class ScriptedProvider:
         async def generate(self, request):
+            if request.response_schema.__name__ == "ReviewCriteria":
+                return await FakeLLM([accepted()]).generate(request)
             if request.response_schema.__name__ == "Plan":
                 decision = draft(sub(1, tools=["send_email"]))
             else:

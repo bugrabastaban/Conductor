@@ -8,6 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
 from conductor.config import defaults
+from conductor.schemas import FaultInjection
 
 LLMName = Literal["gemini", "groq"]
 
@@ -22,6 +23,7 @@ class Settings(BaseSettings):
     )
 
     env: str = "dev"
+    fault_injection: FaultInjection | None = None
     tools_mode: Literal["fixture", "live"] = "fixture"
     eval_mode: Literal["live", "replay"] = "replay"
     cache_dir: Path = Path(".cache")

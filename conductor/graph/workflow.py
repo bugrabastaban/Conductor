@@ -9,10 +9,12 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
 from conductor.agents.plan_validation import ready_subtasks, topological_order, validate_plan
+from conductor.agents.reviewer import assess
 from conductor.agents.specialists import Meter, SpecialistLoop, digest
 from conductor.agents.supervisor import InvalidPlan, Supervisor
 from conductor.config.settings import Settings
-from conductor.graph.state import Job, State, Usage
+from conductor.graph.state import Job, Outcome, State, Usage
+from conductor.llm.base import StructuredOutputError
 from conductor.schemas import SubtaskStatus
 from conductor.tools.schemas import ToolFailure
 
@@ -22,8 +24,9 @@ def summarize(state: State) -> State:
     warnings: list[str] = []
     for key in sorted(state.get("outcomes", {})):
         outcome = state["outcomes"][key]
-        usages.append(outcome.usage)
+
         warnings.extend(f"{key}: {warning}" for warning in outcome.warnings)
+    usages.extend(record.usage for record in state.get("history", {}).values())
     return usage_summary(usages, warnings)
 
 
@@ -64,7 +67,7 @@ async def run_graph(
         return meter
 
     def intake(state: State) -> State:
-        return {"approvals": [], "memories": [], "claimed": [], "outcomes": {}}
+        return {"approvals": [], "memories": [], "claimed": [], "outcomes": {}, "history": {}}
 
     async def plan(state: State) -> State:
         meter = new_meter("supervisor")
@@ -85,17 +88,33 @@ async def run_graph(
 
     async def execute(state: State) -> State:
         loop.check()
-        outcomes = state["outcomes"]
+        outcomes: dict[str, Outcome] = {}
+        for key, record in sorted(
+            state["history"].items(),
+            key=lambda item: (item[1].attempt, item[0].endswith(":review")),
+        ):
+            outcomes[key.split(":")[0]] = record
+        state = {**state, "outcomes": outcomes}
         done = {key for key, item in outcomes.items() if item.status == SubtaskStatus.DONE}
-        ready = [sub.id for sub in ready_subtasks(state["plan"], done) if sub.id not in outcomes]
+        ready = [
+            sub.id
+            for sub in ready_subtasks(state["plan"], done)
+            if sub.id not in outcomes
+            or outcomes[sub.id].status in (SubtaskStatus.PENDING, SubtaskStatus.IN_REVIEW)
+        ]
         claimed = ready[: config.max_parallel]
         error = None
         if any(item.status == SubtaskStatus.FAILED for item in outcomes.values()):
-            error = "subtask_failed"
+            error = next((item.error for item in outcomes.values() if item.error), "subtask_failed")
             claimed = []
         elif not claimed and len(outcomes) < len(state["plan"].subtasks):
             error = "blocked_dependencies"
-        update: State = {"claimed": claimed, "error": error, **summarize(state)}
+        update: State = {
+            "outcomes": outcomes,
+            "claimed": claimed,
+            "error": error,
+            **summarize(state),
+        }
         persist({**state, **update})
         return update
 
@@ -103,31 +122,131 @@ async def run_graph(
         if not state["claimed"]:
             return "synthesis"
         terminal = topological_order(state["plan"])[-1].id
-        return [
-            Send(
-                sub.specialist.value,
-                Job(
-                    task_id=task_id,
-                    goal=state["goal"],
-                    subtask=sub,
-                    terminal=sub.id == terminal,
-                    dependencies={key: state["outcomes"][key].result for key in sub.depends_on},
-                ),
+        sends = []
+        for sub in state["plan"].subtasks:
+            if sub.id not in state["claimed"]:
+                continue
+            prior = state["outcomes"].get(sub.id)
+            reviewing = prior is not None and prior.status == SubtaskStatus.IN_REVIEW
+            records = [
+                v
+                for k, v in state["history"].items()
+                if k.startswith(sub.id + ":") and k.endswith(":work")
+            ]
+            previous_evidence = [
+                entry
+                for record in sorted(records, key=lambda r: r.attempt)
+                for entry in record.evidence
+            ][-12:]
+            deps = {key: state["outcomes"][key].evidence for key in sub.depends_on}
+            sends.append(
+                Send(
+                    "reviewer" if reviewing else sub.specialist.value,
+                    Job(
+                        task_id=task_id,
+                        goal=state["goal"],
+                        subtask=sub,
+                        terminal=sub.id == terminal,
+                        dependencies={key: state["outcomes"][key].result for key in sub.depends_on},
+                        attempt=(prior.attempt + int(not reviewing)) if prior else 1,
+                        failures=prior.failures if prior else 0,
+                        review_cycles=prior.review_cycles if prior else 0,
+                        feedback=prior.feedback[:2000] if prior and prior.feedback else None,
+                        previous_output=(prior.revision_excerpt or prior.result.output[:4000])
+                        if prior
+                        else None,
+                        prior_evidence=previous_evidence,
+                        dependency_evidence=deps,
+                        candidate=prior if reviewing else None,
+                        gated=prior.gated if prior else False,
+                    ),
+                )
             )
-            for sub in state["plan"].subtasks
-            if sub.id in state["claimed"]
-        ]
+        return sends
 
     async def worker(state: Job) -> State:
         task = asyncio.current_task()
         assert task is not None
         workers.add(task)
         try:
-            outcome = await loop.run(state, new_meter(state.subtask.id))
+            key = f"{state.subtask.id}:{state.attempt}"
+            if state.candidate is None:
+                key += ":work"
+                with loop.workspace.attempt(state.subtask.id, state.attempt):
+                    outcome = await loop.run(state, new_meter(key))
+                if outcome.status == SubtaskStatus.DONE:
+                    outcome.status = SubtaskStatus.IN_REVIEW
+                elif (
+                    outcome.status == SubtaskStatus.FAILED
+                    and outcome.failures <= config.max_subtask_retries
+                ):
+                    outcome.status = SubtaskStatus.PENDING
+                    outcome.revision_excerpt = state.previous_output
+                    hint = "Try a different approach using the observed errors."
+                    outcome.feedback = (hint + " " + (state.feedback or "")[:1800]).strip()
+            else:
+                key += ":review"
+                outcome = await review(state, new_meter(key))
             loop.check()
-            return {"outcomes": {state.subtask.id: outcome}}
+            return {"history": {key: outcome}}
         finally:
             workers.discard(task)
+
+    async def review(job: Job, meter: Meter) -> Outcome:
+        assert job.candidate is not None
+        candidate = job.candidate.model_copy(deep=True)
+        candidate.usage = meter.usage
+        try:
+            loop.check()
+            report = (
+                loop.workspace.candidate(job.subtask.id, job.attempt, candidate.report_hash)
+                if candidate.report_hash
+                else None
+            )
+            evidence: dict[str, object] = {
+                "expected_output": job.subtask.expected_output,
+                "assignment": job.subtask.description,
+                "goal": job.goal,
+                "candidate": candidate.result.model_dump(),
+                "report": report,
+                "observations": job.prior_evidence,
+                "dependencies": {k: v.model_dump() for k, v in job.dependencies.items()},
+                "dependency_observations": job.dependency_evidence,
+                "delivery_warnings": candidate.warnings,
+            }
+            result = await assess(config, loop.calls, loop.factory, evidence, meter.observe)
+            loop.check()
+            candidate.review = result
+            candidate.feedback = result.feedback
+            if result.verdict == "reject":
+                candidate.revision_excerpt = (report or candidate.result.output)[:4000]
+            if result.verdict == "accept":
+                if candidate.report_hash:
+                    loop.workspace.publish(job.subtask.id, job.attempt, candidate.report_hash)
+                candidate.status = SubtaskStatus.DONE
+                candidate.evidence = (
+                    [e for group in job.dependency_evidence.values() for e in group]
+                    + job.prior_evidence
+                )[-24:]
+            elif job.review_cycles < config.max_review_cycles:
+                candidate.status = SubtaskStatus.PENDING
+                candidate.review_cycles += 1
+            else:
+                candidate.status = SubtaskStatus.FAILED
+                candidate.error = "review_exhausted"
+        except TimeoutError:
+            raise
+        except ToolFailure:
+            candidate.status = SubtaskStatus.FAILED
+            candidate.error = "report_unverified"
+        except Exception as error:
+            if isinstance(error, StructuredOutputError):
+                meter.observe(error.usage)
+            else:
+                meter.observe(None)
+            candidate.status = SubtaskStatus.FAILED
+            candidate.error = "review_failed"
+        return candidate
 
     async def synthesis(state: State) -> State:
         update = summarize(state)
@@ -140,7 +259,7 @@ async def run_graph(
             candidates = reversed(ordered) if use_prior else reversed(ordered[-1:])
             for sub in candidates:
                 outcome = state.get("outcomes", {}).get(sub.id)
-                if outcome and outcome.report_hash:
+                if outcome and outcome.status == SubtaskStatus.DONE and outcome.report_hash:
                     try:
                         content = loop.workspace.read("report.md", loop.check)
                     except ToolFailure:
@@ -170,7 +289,7 @@ async def run_graph(
     builder.add_conditional_edges(
         "validate_plan", lambda s: "synthesis" if s.get("error") else "execute"
     )
-    for name in ("researcher", "analyst", "writer"):
+    for name in ("researcher", "analyst", "writer", "reviewer"):
         builder.add_node(name, worker, input_schema=Job)
         builder.add_edge(name, "execute")
     builder.add_conditional_edges("execute", dispatch)
@@ -183,7 +302,10 @@ async def run_graph(
             {
                 "configurable": {"thread_id": task_id},
                 "max_concurrency": config.max_parallel,
-                "recursion_limit": 50,
+                "recursion_limit": 12
+                + 4
+                * config.max_subtasks
+                * (1 + config.max_review_cycles + config.max_subtask_retries),
             },
         )
         return cast(State, result)

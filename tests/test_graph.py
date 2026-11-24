@@ -4,21 +4,26 @@ from datetime import UTC, datetime
 
 import pytest
 from langgraph.checkpoint.memory import InMemorySaver
+from test_reviewer import assessment
 
 from conductor.agents.specialists import SpecialistLoop
 from conductor.agents.supervisor import Supervisor
 from conductor.config.settings import Settings
+from conductor.graph.report import TaskWorkspace
 from conductor.graph.state import merge_results
 from conductor.graph.workflow import run_graph, summarize
 from conductor.llm.base import FakeLLM, LLMResponse
 from conductor.llm.live import LiveCalls
 from conductor.runtime import FixedClock, FixedIdGenerator
 from conductor.tools.builtins import make_tool_executor
-from conductor.tools.workspace import Workspace
 from conductor.trace.recorder import InMemoryTraceRecorder
 
 GOAL = "Compare the three cloud plans and email the recommendation."
 REPORT = "# Recommendation\nChoose Boreal for the lowest annual cost, $810."
+PUBLISHED = (
+    REPORT
+    + "\n\n<!-- Conductor prompt versions: supervisor, researcher, analyst, writer, reviewer: v1 -->\n"
+)
 EMAIL = {"to": "team@example.com", "subject": "Report", "body": "See the report."}
 
 
@@ -42,6 +47,10 @@ def draft(*subs, confidence=0.8):
     return response(dict(goal=GOAL, subtasks=list(subs), confidence=confidence))
 
 
+def accepted():
+    return response(assessment())
+
+
 def tool(name, **args):
     return response({"decision": {"name": name, "arguments_json": json.dumps(args)}})
 
@@ -57,7 +66,8 @@ def write(content=REPORT):
 
 
 class Harness:
-    def __init__(self, root, script, **settings):
+    def __init__(self, root, script, reviews=None, **settings):
+        self.reviewer = FakeLLM(reviews if reviews is not None else [accepted()] * 10)
         self.config = Settings(
             _env_file=None,
             llm_provider="gemini",
@@ -76,13 +86,29 @@ class Harness:
 
     async def run(self, key="task"):
         root = self.root / key
+        workspace = TaskWorkspace(root, lambda: None)
         executor = make_tool_executor(
-            self.config, self.calls, self.records, self.clock, self.ids, workspace=root
+            self.config,
+            self.calls,
+            self.records,
+            self.clock,
+            self.ids,
+            workspace=workspace,
+            fault=self.config.fault_injection,
         )
         supervisor = Supervisor(self.calls, "gemini", self.config.llm_model, lambda: self.fake)
-        loop = SpecialistLoop(
-            self.config, self.calls, lambda: self.fake, executor, Workspace(root), lambda: None
-        )
+        harness = self
+
+        class Provider:
+            async def generate(self, request):
+                fake = (
+                    harness.reviewer
+                    if request.response_schema.__name__ == "ReviewCriteria"
+                    else harness.fake
+                )
+                return await fake.generate(request)
+
+        loop = SpecialistLoop(self.config, self.calls, Provider, executor, workspace, lambda: None)
         return await run_graph(key, GOAL, self.config, supervisor, loop, self.saver, self.persist)
 
 
@@ -106,8 +132,8 @@ def test_demo_fixture_report_email_and_usage(tmp_path, attempted):
     scripts.append(finish())
     h = Harness(tmp_path, scripts)
     state = asyncio.run(h.run())
-    assert state["error"] is None and state["result"] == REPORT
-    assert (tmp_path / "task" / "report.md").read_text() == REPORT
+    assert state["error"] is None and state["result"] == PUBLISHED
+    assert (tmp_path / "task" / "report.md").read_text() == PUBLISHED
     assert not list(tmp_path.rglob("outbox"))
     assert all(x.status == "done" for x in state["outcomes"].values())
     assert state["outcomes"]["s3"].result.tool_calls_used == 1 + attempted
@@ -119,8 +145,8 @@ def test_demo_fixture_report_email_and_usage(tmp_path, attempted):
     assert any(
         ("approval is required" if attempted else "not attempted") in w for w in state["warnings"]
     )
-    assert state["totals"].tokens_in == 10 * len(scripts)
-    assert state["totals"].cost_usd == pytest.approx(len(scripts) * (3 + 7.5) / 1e6)
+    assert state["totals"].tokens_in == 10 * (len(scripts) + 3)
+    assert state["totals"].cost_usd == pytest.approx((len(scripts) + 3) * (3 + 7.5) / 1e6)
 
 
 def test_skipped_dependency_blocks_report_and_preserves_partial(tmp_path):
@@ -135,7 +161,7 @@ def test_skipped_dependency_blocks_report_and_preserves_partial(tmp_path):
         ],
     )
     state = asyncio.run(h.run())
-    assert state["error"] == "blocked_dependencies" and state["result"] == REPORT
+    assert state["error"] == "blocked_dependencies" and state["result"] == PUBLISHED
     assert list(state["outcomes"]) == ["s1", "s2"]
     assert state["outcomes"]["s2"].status == "skipped"
     assert not list(tmp_path.rglob("outbox"))
@@ -153,7 +179,7 @@ def test_terminal_email_only_skip_can_deliver_prior_verified_report(tmp_path):
         ],
     )
     state = asyncio.run(h.run())
-    assert state["error"] is None and state["result"] == REPORT
+    assert state["error"] is None and state["result"] == PUBLISHED
     assert state["outcomes"]["s2"].status == "skipped" and state["warnings"]
 
 
@@ -258,7 +284,7 @@ def test_parallel_barrier_fanin_and_idempotent_accounting(tmp_path):
 
         h.fake = RoutedFake()
         state = await asyncio.wait_for(h.run(), 5)
-        assert sorted(started) == ["s1", "s2", "s3"] and state["result"] == REPORT
+        assert sorted(started) == ["s1", "s2", "s3"] and state["result"] == PUBLISHED
         outcomes = state["outcomes"]
         duplicated = merge_results(outcomes, dict(reversed(list(outcomes.items()))))
         assert summarize({**state, "outcomes": duplicated}) == summarize(state)
@@ -276,14 +302,14 @@ def test_replay_excludes_cached_usage_and_isolates_checkpoint_threads(tmp_path):
         live = await h.run("first")
         h.calls.mode = "replay"
         cached = await h.run("second")
-        assert live["totals"].tokens_in == 30
-        assert cached["totals"].cached_calls == 3
+        assert live["totals"].tokens_in == 40
+        assert cached["totals"].cached_calls == 4
         assert cached["totals"].tokens_in == cached["totals"].cost_usd == 0
         assert len(h.fake.requests) == 3
         for key in ("first", "second"):
             checkpoint = await h.saver.aget_tuple({"configurable": {"thread_id": key}})
             assert checkpoint.checkpoint["channel_values"]["task_id"] == key
-            assert (tmp_path / key / "report.md").read_text() == REPORT
+            assert (tmp_path / key / "report.md").read_text() == PUBLISHED
 
     asyncio.run(scenario())
 
@@ -291,7 +317,7 @@ def test_replay_excludes_cached_usage_and_isolates_checkpoint_threads(tmp_path):
 def test_missing_usage_is_explicit(tmp_path):
     h = Harness(tmp_path, [draft(sub(1)), write(), finish().model_copy(update={"tokens_in": None})])
     state = asyncio.run(h.run())
-    assert state["totals"].tokens_in == 20 and state["totals"].tokens_out == 9
+    assert state["totals"].tokens_in == 30 and state["totals"].tokens_out == 12
     assert state["totals"].missing and any("incomplete" in w for w in state["warnings"])
 
 

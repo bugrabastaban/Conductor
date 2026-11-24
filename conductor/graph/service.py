@@ -96,6 +96,9 @@ class TaskService:
                 self.tasks.clock,
                 self.tasks.ids,
                 workspace=root,
+                fault=self.settings.fault_injection
+                if self.settings.tools_mode == "fixture"
+                else None,
             )
             supervisor = Supervisor(
                 self.calls,
