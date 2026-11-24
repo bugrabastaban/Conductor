@@ -18,4 +18,6 @@
 
 - Done — Added checkpointed graph execution, bounded parallel specialists, durable task lifecycle endpoints and the run CLI. Verified offline execution and cross-process PostgreSQL checkpoint reads. [T04 verification](t04-verification.md)
 - Temporary deviations — Until T06, a low-confidence plan fails with `approval_required`. Gated email remains unexecuted and is recorded separately from an unattempted declaration. A verified report can be delivered with a warning. Blocked dependencies fail the task with any verified partial report.
-- Next — Owner runs the live fixture-mode demo and reviews T04 before approving further work.
+- Accepted — Owner-run live fixture task `9682dee4-3696-45c5-828b-ecddbdaa6d18` produced `workspace/9682dee4-3696-45c5-828b-ecddbdaa6d18/report.md` at plan confidence 0.95. Subtasks s1–s3 finished and s4 was skipped. Annual totals were Boreal $810, Harbor $960 and Summit $1,260. Usage was 8,116 input tokens, 1,543 output tokens, $0.0062923 notional cost and approximately 73.172 seconds, excluding one cached response from live usage. Email was declared and never attempted. Offline and real PostgreSQL tests exercised the gate. Source URLs were missing and the “maximum security” claim lacked support. The possible PowerShell encoding issue remains unconfirmed. No Docker image build output was supplied.
+
+- T05 milestone — Added the tool-free Reviewer rubric and deterministic verdict. Reviewer tests passed (17). Next: checkpointed retries, review transitions, report publication and integration verification.
