@@ -6,15 +6,32 @@ import json
 import os
 import shlex
 import sys
+import time
 from collections.abc import Sequence
 
+import httpx
 from pydantic import ValidationError
 
 from conductor.agents.supervisor import PROMPT_VERSION, InvalidPlan, Supervisor
 from conductor.config.providers import make_live_calls, make_llm_provider
 from conductor.config.settings import Settings
 from conductor.llm.live import ReplayMiss
-from conductor.schemas import TaskCreate
+from conductor.schemas import Task, TaskCreate, TaskStatus
+
+
+def run_goal(goal: str) -> int:
+    with httpx.Client(base_url="http://127.0.0.1:8000", trust_env=False) as client:
+        response = client.post("/tasks", json={"goal": goal})
+        response.raise_for_status()
+        task = Task.model_validate(response.json())
+        while task.status in (TaskStatus.QUEUED, TaskStatus.PLANNING, TaskStatus.RUNNING):
+            response = client.get(f"/tasks/{task.id}")
+            response.raise_for_status()
+            task = Task.model_validate(response.json())
+            if task.status in (TaskStatus.QUEUED, TaskStatus.PLANNING, TaskStatus.RUNNING):
+                time.sleep(0.25)
+        print(task.model_dump_json(indent=2))
+        return 0 if task.status == TaskStatus.COMPLETED else 1
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -22,6 +39,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     plan_command = commands.add_parser("plan", help="Generate and validate a plan")
     plan_command.add_argument("goal")
+    commands.add_parser("run", help="Run a goal through the local backend").add_argument("goal")
     if argv is None:
         argv = sys.argv[1:]
         if not argv and (make_args := os.getenv("CONDUCTOR_CLI_ARGS")):
@@ -35,6 +53,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValidationError:
         parser.error("goal must be between 10 and 2,000 characters.")
 
+    if args.command == "run":
+        try:
+            return run_goal(goal)
+        except (httpx.HTTPError, ValueError):
+            print('{"error":"task_api_unavailable"}', file=sys.stderr)
+            return 1
     try:
         settings = Settings()
         supervisor = Supervisor(

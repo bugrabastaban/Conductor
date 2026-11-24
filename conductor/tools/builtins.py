@@ -117,7 +117,7 @@ def make_tool_executor(
     clock: Clock,
     ids: IdGenerator,
     *,
-    workspace: Path = Path("workspace"),
+    workspace: Path | Workspace = Path("workspace"),
     fixture_root: Path = Path("datasets/tool_fixtures"),
     approvals: ApprovalSource | None = None,
     fault: FaultInjection | None = None,
@@ -140,7 +140,9 @@ def make_tool_executor(
         if key is not None
     ]
     return ToolExecutor(
-        register_builtins(search, pages, Workspace(workspace)),
+        register_builtins(
+            search, pages, workspace if isinstance(workspace, Workspace) else Workspace(workspace)
+        ),
         recorder,
         clock,
         ids,

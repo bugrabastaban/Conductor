@@ -1,0 +1,232 @@
+import asyncio
+import json
+from contextlib import nullcontext
+from datetime import UTC, datetime
+from itertools import count
+
+import httpx
+from fastapi.testclient import TestClient
+from langgraph.checkpoint.memory import InMemorySaver
+from sqlalchemy import select, update
+from sqlalchemy.orm import sessionmaker
+from test_graph import EMAIL, GOAL, REPORT, draft, finish, sub, tool, write
+
+from conductor import cli
+from conductor.api.main import create_app
+from conductor.config.settings import Settings
+from conductor.db.models import ApprovalRow, TaskRow, TraceEventRow
+from conductor.db.session import create_tables, make_engine
+from conductor.db.tasks import Tasks
+from conductor.graph.service import TaskService
+from conductor.llm.base import FakeLLM
+from conductor.llm.live import LiveCalls
+from conductor.runtime import FixedClock, FixedIdGenerator
+from conductor.schemas import TaskCreate
+
+
+def config(path, **kwargs):
+    return Settings(
+        _env_file=None,
+        cache_dir=path / "cache",
+        gemini_api_key=None,
+        groq_api_key=None,
+        tavily_api_key=None,
+        llm_provider="gemini",
+        gemini_model="gemini-3.5-flash-lite",
+        gemini_rpm=1000,
+        eval_mode="live",
+        tools_mode="fixture",
+        **kwargs,
+    )
+
+
+def make_app(path):
+    fake = FakeLLM(
+        [
+            draft(sub(1, tools=["send_email"])),
+            write(REPORT + " Ask team@example.com."),
+            tool("send_email", **EMAIL),
+            finish(),
+        ]
+    )
+    return create_app(
+        settings=config(path),
+        database_url=f"sqlite:///{(path / 'offline.db').as_posix()}",
+        workspace=path / "workspace",
+        factory=lambda: fake,
+        clock=FixedClock(datetime(2026, 1, 1, tzinfo=UTC)),
+        ids=FixedIdGenerator(f"id-{i}" for i in count()),
+    )
+
+
+def test_cli_runs_through_api_and_persists_verified_report(tmp_path, monkeypatch, capsys):
+    app = make_app(tmp_path)
+    with TestClient(app) as client:
+        assert client.get("/tasks/missing").status_code == 404
+        assert client.post("/tasks", json={"goal": "short"}).status_code == 422
+
+        class OfflineClient:
+            def post(self, *args, **kwargs):
+                response = client.post(*args, **kwargs)
+                assert response.status_code == 201 and response.json()["status"] == "queued"
+                return response
+
+            def get(self, *args, **kwargs):
+                # Wait on the service event loop without polling or wall-clock sleeps.
+                async def drain():
+                    workers = tuple(app.state.task_service.active)
+                    if workers:
+                        await asyncio.gather(*workers)
+
+                client.portal.call(drain)
+                return client.get(*args, **kwargs)
+
+        monkeypatch.setattr(cli.httpx, "Client", lambda **_: nullcontext(OfflineClient()))
+        assert cli.main(["run", GOAL]) == 0
+        document = json.loads(capsys.readouterr().out)
+        task_id = document["id"]
+        assert document["status"] == "completed"
+        artifact = tmp_path / "workspace" / task_id / "report.md"
+        assert document["result"] == artifact.read_text()
+        assert REPORT in document["result"] and "team@example.com" not in document["result"]
+        assert document["totals"]["tokens_in"] == 40 and document["totals"]["tokens_out"] == 12
+        assert client.get("/tasks", params={"status": "completed", "limit": 1}).json() == [document]
+        assert client.get("/tasks", params={"cursor": task_id}).json() == []
+        with app.state.sessions() as session:
+            events = session.scalars(select(TraceEventRow).order_by(TraceEventRow.seq)).all()
+            assert [(e.name, e.status) for e in events] == [
+                ("write_file", "ok"),
+                ("send_email", "escalated"),
+            ]
+            assert not session.scalars(select(ApprovalRow)).all()
+            assert "team@example.com" not in str([e.input for e in events])
+        assert not list(tmp_path.rglob("outbox"))
+
+
+def test_cli_backend_unavailable_never_starts_service(monkeypatch, capsys):
+    def unavailable(*args, **kwargs):
+        raise httpx.ConnectError("No backend")
+
+    monkeypatch.setattr(httpx.Client, "post", unavailable)
+    assert cli.main(["run", GOAL]) == 1
+    assert json.loads(capsys.readouterr().err)["error"] == "task_api_unavailable"
+
+
+def test_queue_isolation_shutdown_recovery(tmp_path):
+    async def scenario():
+        engine = make_engine(f"sqlite:///{(tmp_path / 'db').as_posix()}")
+        create_tables(engine)
+        sessions = sessionmaker(engine)
+        tasks = Tasks(
+            sessions,
+            FixedClock(datetime(2026, 1, 1, tzinfo=UTC)),
+            FixedIdGenerator(f"id-{i}" for i in count()),
+        )
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        class BlockingFake:
+            async def generate(self, request):
+                if not entered.is_set():
+                    entered.set()
+                    try:
+                        await release.wait()
+                    finally:
+                        cancelled.set()
+                script = (
+                    draft(sub(1))
+                    if len(request.messages) == 2 and request.response_schema.__name__ == "Plan"
+                    else write()
+                    if len(request.messages) == 2
+                    else finish()
+                )
+                return await FakeLLM([script]).generate(request)
+
+        fake = BlockingFake()
+        cfg = config(tmp_path, max_concurrent_tasks=1)
+
+        def runner():
+            return TaskService(
+                tasks,
+                cfg,
+                LiveCalls(cfg.cache_dir, {"gemini": 1000}),
+                lambda: fake,
+                InMemorySaver(),
+                tmp_path / "ws",
+            )
+
+        first = runner()
+        first.start()
+        a = first.submit(TaskCreate(goal=GOAL))
+        await asyncio.wait_for(entered.wait(), 5)
+        b = first.submit(TaskCreate(goal=GOAL + " Next."))
+        waiting = tasks.create(TaskCreate(goal=GOAL))
+        running = tasks.create(TaskCreate(goal=GOAL))
+        with sessions.begin() as session:
+            session.execute(
+                update(TaskRow).where(TaskRow.id == waiting.id).values(status="awaiting_approval")
+            )
+            session.execute(
+                update(TaskRow).where(TaskRow.id == running.id).values(status="running")
+            )
+        assert len(first.active) == 1 and tasks.get(b.id).status == "queued"
+        await first.close()
+        assert cancelled.is_set()
+        assert tasks.get(a.id).status == "planning"
+        second = runner()
+        second.start()
+        await asyncio.gather(*second.active)
+        assert tasks.get(a.id).error == tasks.get(running.id).error == "interrupted"
+        assert tasks.get(waiting.id).status == "awaiting_approval"
+        assert tasks.get(b.id).status == "completed"
+        assert (tmp_path / "ws" / b.id / "report.md").is_file() and not (
+            tmp_path / "ws" / a.id
+        ).exists()
+        assert await second.saver.aget_tuple({"configurable": {"thread_id": b.id}})
+        assert await second.saver.aget_tuple({"configurable": {"thread_id": a.id}}) is None
+        await second.close()
+        engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_timeout_prevents_late_tool_and_terminal_mutations(tmp_path):
+    async def scenario():
+        engine = make_engine(f"sqlite:///{(tmp_path / 'db').as_posix()}")
+        create_tables(engine)
+        tasks = Tasks(
+            sessionmaker(engine),
+            FixedClock(datetime(2026, 1, 1, tzinfo=UTC)),
+            FixedIdGenerator(["task"]),
+        )
+        clock = [0]
+
+        class ExpiringFake:
+            async def generate(self, request):
+                if request.response_schema.__name__ == "Plan":
+                    return await FakeLLM([draft(sub(1))]).generate(request)
+                clock[0] = 2
+                return await FakeLLM([write()]).generate(request)
+
+        cfg = config(tmp_path, task_timeout_s=1)
+        runner = TaskService(
+            tasks,
+            cfg,
+            LiveCalls(cfg.cache_dir, {"gemini": 100}),
+            ExpiringFake,
+            InMemorySaver(),
+            tmp_path / "ws",
+            lambda: clock[0],
+        )
+        runner.start()
+        task = runner.submit(TaskCreate(goal=GOAL))
+        await asyncio.gather(*runner.active)
+        assert tasks.get(task.id).error == "timeout"
+        tasks.progress(task.id, {"result": "late"}, 0, final=True)
+        assert tasks.get(task.id).error == "timeout" and tasks.get(task.id).result is None
+        assert not (tmp_path / "ws" / task.id / "report.md").exists()
+        await runner.close()
+        engine.dispose()
+
+    asyncio.run(scenario())
