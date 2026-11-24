@@ -7,7 +7,7 @@ from pathlib import Path
 
 from conductor.agents.plan_validation import schema_feedback, validate_plan
 from conductor.config.defaults import MAX_SUBTASKS
-from conductor.llm.base import LLMProvider, LLMRequest, Message, StructuredOutputError
+from conductor.llm.base import LLMProvider, LLMRequest, Message, StructuredOutputError, TokenUsage
 from conductor.llm.live import LiveCalls
 from conductor.schemas import MemorySeed, Plan, Specialist
 from conductor.tools.catalog import builtin_tools
@@ -60,7 +60,12 @@ class Supervisor:
         )
 
     async def plan(
-        self, goal: str, memories: Sequence[MemorySeed] = (), *, run_index: int = 0
+        self,
+        goal: str,
+        memories: Sequence[MemorySeed] = (),
+        *,
+        run_index: int = 0,
+        observe: Callable[[TokenUsage | None], None] | None = None,
     ) -> PlanningResult:
         user_content = "Goal (JSON data)\n" + json.dumps(goal, ensure_ascii=False)
         if memories:
@@ -88,10 +93,14 @@ class Supervisor:
             try:
                 response = await self._calls.generate(self._provider, request, self._factory)
             except StructuredOutputError as error:
+                if observe:
+                    observe(error.usage)
                 errors = schema_feedback(error.issues) or (
                     "Return a complete plan matching the schema.",
                 )
             else:
+                if observe:
+                    observe(response)
                 validation = validate_plan(response.text, max_subtasks=self._max_subtasks)
                 if validation.plan is not None:
                     return PlanningResult(validation.plan, attempt)

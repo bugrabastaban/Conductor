@@ -10,6 +10,7 @@ from conductor.llm.base import (
     LLMResponse,
     ProviderError,
     StructuredOutputError,
+    TokenUsage,
     ToolCall,
 )
 
@@ -74,17 +75,20 @@ class GroqProvider:
             raise ProviderError(response.status_code, response.headers.get("retry-after"))
         data = response.json()
         choice = data["choices"][0]
+        usage = data.get("usage") or {}
+        counts = TokenUsage(
+            tokens_in=usage.get("prompt_tokens"), tokens_out=usage.get("completion_tokens")
+        )
         if choice["finish_reason"] not in ("stop", "tool_calls"):
             if request.response_schema is not None:
-                raise StructuredOutputError.incomplete()
+                raise StructuredOutputError.incomplete(counts)
             raise ValueError("Groq returned an incomplete response")
         message = choice["message"]
         if message.get("refusal"):
             raise ValueError("Groq refused the request")
         text = message.get("content") or ""
         if request.response_schema is not None and not text:
-            raise StructuredOutputError.incomplete()
-        usage = data.get("usage") or {}
+            raise StructuredOutputError.incomplete(counts)
         return LLMResponse(
             text=text,
             tool_calls=[

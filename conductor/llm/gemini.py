@@ -9,6 +9,7 @@ from conductor.llm.base import (
     LLMResponse,
     ProviderError,
     StructuredOutputError,
+    TokenUsage,
     ToolCall,
 )
 
@@ -82,22 +83,23 @@ class GeminiProvider:
         except errors.APIError as exc:
             headers = getattr(exc.response, "headers", {})
             raise ProviderError(exc.code, headers.get("retry-after")) from None
-        if (
-            not response.candidates
-            or response.candidates[0].finish_reason != types.FinishReason.STOP
-        ):
-            if request.response_schema is not None:
-                raise StructuredOutputError.incomplete()
-            raise ValueError("Gemini returned an incomplete response")
-        text = response.text or ""
-        if request.response_schema is not None and not text:
-            raise StructuredOutputError.incomplete()
         usage = response.usage_metadata
         total = usage.total_token_count if usage else None
         prompt = usage.prompt_token_count if usage else None
         output = usage.candidates_token_count if usage else None
         if total is not None and prompt is not None:
             output = total - prompt
+        counts = TokenUsage(tokens_in=prompt, tokens_out=output)
+        if (
+            not response.candidates
+            or response.candidates[0].finish_reason != types.FinishReason.STOP
+        ):
+            if request.response_schema is not None:
+                raise StructuredOutputError.incomplete(counts)
+            raise ValueError("Gemini returned an incomplete response")
+        text = response.text or ""
+        if request.response_schema is not None and not text:
+            raise StructuredOutputError.incomplete(counts)
         return LLMResponse(
             text=text,
             tool_calls=[

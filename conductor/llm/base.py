@@ -17,6 +17,7 @@ class StructuredOutputError(ValueError):
     def __init__(self, issues: tuple[SchemaIssue, ...]) -> None:
         super().__init__("Provider output failed response schema validation")
         self.issues = issues
+        self.usage: TokenUsage | None = None
 
     @classmethod
     def from_validation_error(cls, error: ValidationError) -> Self:
@@ -24,8 +25,10 @@ class StructuredOutputError(ValueError):
         return cls(tuple(SchemaIssue(issue["loc"], issue["type"]) for issue in issues))
 
     @classmethod
-    def incomplete(cls) -> Self:
-        return cls((SchemaIssue((), "incomplete_response"),))
+    def incomplete(cls, usage: "TokenUsage | None" = None) -> Self:
+        error = cls((SchemaIssue((), "incomplete_response"),))
+        error.usage = usage
+        return error
 
 
 class Message(BaseModel):
@@ -60,11 +63,14 @@ class CallResult(BaseModel):
     cached: bool = False
 
 
-class LLMResponse(CallResult):
-    text: str = ""
-    tool_calls: list[ToolCall] = Field(default_factory=list)
+class TokenUsage(CallResult):
     tokens_in: int | None = Field(default=None, ge=0)
     tokens_out: int | None = Field(default=None, ge=0)
+
+
+class LLMResponse(TokenUsage):
+    text: str = ""
+    tool_calls: list[ToolCall] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def require_content(self) -> Self:
@@ -77,7 +83,11 @@ class LLMResponse(CallResult):
             try:
                 request.response_schema.model_validate_json(self.text)
             except ValidationError as error:
-                raise StructuredOutputError.from_validation_error(error) from None
+                failure = StructuredOutputError.from_validation_error(error)
+                failure.usage = TokenUsage(
+                    tokens_in=self.tokens_in, tokens_out=self.tokens_out, cached=self.cached
+                )
+                raise failure from None
         return self
 
 

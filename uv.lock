@@ -714,6 +714,8 @@ dependencies = [
     { name = "fastapi" },
     { name = "google-genai" },
     { name = "httpx" },
+    { name = "langgraph" },
+    { name = "langgraph-checkpoint-postgres" },
     { name = "psycopg", extra = ["binary"] },
     { name = "pydantic" },
     { name = "pydantic-settings" },
@@ -729,8 +731,6 @@ dev = [
 ]
 spikes = [
     { name = "chromadb" },
-    { name = "langgraph" },
-    { name = "langgraph-checkpoint-postgres" },
 ]
 
 [package.metadata]
@@ -738,6 +738,8 @@ requires-dist = [
     { name = "fastapi", specifier = "==0.165.0" },
     { name = "google-genai", specifier = "==3.6.1" },
     { name = "httpx", specifier = "==0.28.1" },
+    { name = "langgraph", specifier = "==1.2.24" },
+    { name = "langgraph-checkpoint-postgres", specifier = "==3.2.1" },
     { name = "psycopg", extras = ["binary"], specifier = "==3.3.9" },
     { name = "pydantic", specifier = "==2.14.4" },
     { name = "pydantic-settings", specifier = "==2.16.3" },
@@ -751,11 +753,7 @@ dev = [
     { name = "pytest", specifier = "==9.2.0" },
     { name = "ruff", specifier = "==0.17.6" },
 ]
-spikes = [
-    { name = "chromadb", specifier = "==1.5.9" },
-    { name = "langgraph", specifier = "==1.2.24" },
-    { name = "langgraph-checkpoint-postgres", specifier = "==3.2.1" },
-]
+spikes = [{ name = "chromadb", specifier = "==1.5.9" }]
 
 [[package]]
 name = "cryptography"

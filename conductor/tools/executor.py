@@ -100,7 +100,12 @@ class ToolExecutor:
         return await entry.handler(arguments, execution)
 
     async def invoke(
-        self, context: Invocation, name: str, arguments: dict[str, JsonValue]
+        self,
+        context: Invocation,
+        name: str,
+        arguments: JsonValue,
+        *,
+        within_loop_budget: bool = True,
     ) -> BaseModel:
         started = self._time()
         entry = self.registry._get(name)
@@ -109,6 +114,10 @@ class ToolExecutor:
         approval_id = None
         error: ToolError | None = None
         try:
+            if not within_loop_budget:
+                raise ToolFailure(
+                    "tool_call_limit", "Subtask attempt has used its tool call budget."
+                )
             if entry is None:
                 raise ToolFailure("unknown_tool", "Tool is not registered.")
             metadata = entry.metadata
@@ -164,7 +173,7 @@ class ToolExecutor:
                 output = error.model_dump(mode="json")
             self._sequence[context.task_id] += 1
             # Outbox reads may contain an email body inside the serialized artifact.
-            path = arguments.get("path")
+            path = arguments.get("path") if isinstance(arguments, dict) else None
             if name == "read_file" and isinstance(path, str):
                 parts = path.replace("\\", "/").casefold().split("/")
                 first = next((part for part in parts if part not in ("", ".")), "")
