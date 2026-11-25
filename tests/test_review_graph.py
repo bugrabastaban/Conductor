@@ -1,5 +1,6 @@
 import asyncio
 import json
+from hashlib import sha256
 
 import pytest
 from test_graph import EMAIL, Harness, accepted, blocked, draft, finish, response, sub, tool, write
@@ -213,6 +214,74 @@ def test_missing_sources_are_blocked_and_never_unlock_dependents(tmp_path):
     assert all(e.output["error"] == "file_not_found" for e in h.records.events_for("task"))
     assert not h.reviewer.requests and not state.get("result")
     assert not (tmp_path / "task" / "report.md").exists()
+
+
+@pytest.mark.parametrize("fault", ["error_once", "error_always"])
+def test_researcher_retries_read_only_lookup_across_attempts(tmp_path, fault):
+    goal = "Find the ten-ride rail pass fare and write a sourced summary."
+    query = "rail pass fares"
+    source = "https://knowledge.example/transit/rail-passes"
+    summary = f"The ten-ride pass costs USD 28. Source: {source}"
+    search = tool("web_search", query=query)
+    missing = blocked("Published fare", "Search failed before returning any fare data.")
+    plan = draft(sub(1, "researcher", tools=["web_search"]), sub(2, deps=[1]), goal=goal)
+    researched = response(
+        {"decision": {"output": summary, "sources": [source], "notes": "", "email_only": False}}
+    )
+    steps = [plan, search, missing, search]
+    steps.extend([researched, write(summary), finish()] if fault == "error_once" else [missing])
+    h = Harness(tmp_path, steps, fault_injection={"tool": "web_search", "mode": fault})
+    state = asyncio.run(h.run(goal=goal))
+
+    retry = h.fake.requests[3]
+    instruction, context = retry.messages
+    assert instruction.role == "system"
+    for phrase in (
+        "single retryable tool error",
+        "including in a new specialist attempt",
+        "retry the same safe, read-only lookup once or use another supported source before returning Blocked",
+        "valid response to a “different approach” hint",
+        "tool-call limits, retry budgets, rate limits, and task deadline",
+    ):
+        assert phrase in instruction.content
+    job = json.loads(context.content.split("\n", 1)[1])
+    assert (job["attempt"], job["failures"], job["feedback"]) == (
+        2,
+        1,
+        "Try a different approach using the observed errors.",
+    )
+    (prior,) = job["prior_evidence"]
+    assert prior["input"] == {"query": query}
+    assert prior["output"]["retryable"] is True and prior["output"]["error"] == "injected_error"
+    searches = [e for e in h.records.events_for("task") if e.name == "web_search"]
+    assert [(e.meta["attempt"], e.input, e.prompt_version) for e in searches] == [
+        (1, {"query": query}, "v2"),
+        (2, {"query": query}, "v2"),
+    ]
+    assert searches[0].output == prior["output"] and searches[0].status == "error"
+    assert state["history"]["s1:1:work"].error == "subtask_blocked"
+    research = state["outcomes"]["s1"]
+    report = tmp_path / "task" / "report.md"
+    if fault == "error_always":
+        assert searches[1].output == prior["output"]
+        assert state["error"] == "subtask_blocked" and research.failures == research.attempt == 2
+        assert set(state["history"]) == {"s1:1:work", "s1:2:work"}
+        assert not h.reviewer.requests and not report.exists() and not state.get("result")
+        return
+
+    assert searches[0].meta["fault_mode"] == "error_once" and searches[1].status == "ok"
+    (hit,) = searches[1].output["results"]
+    assert hit["url"] == source and "USD 28" in hit["snippet"]
+    assert [(entry["attempt"], entry["output"]) for entry in research.evidence] == [
+        (1, searches[0].output),
+        (2, searches[1].output),
+    ]
+    assert research.status == "done" and research.review.verdict == "accept"
+    writer = state["outcomes"]["s2"]
+    assert state["error"] is None and writer.status == "done" and writer.review.verdict == "accept"
+    published = report.read_text(encoding="utf-8")
+    assert published == state["result"] and summary in published
+    assert sha256(published.encode()).hexdigest() == writer.report_hash
 
 
 def test_truthful_legacy_finish_without_calculation_fails_review(tmp_path):

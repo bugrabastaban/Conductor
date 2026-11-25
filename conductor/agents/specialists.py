@@ -7,6 +7,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, JsonValue
 
+from conductor.agents import RESEARCHER_PROMPT_VERSION
 from conductor.config.settings import Settings
 from conductor.graph.report import TaskWorkspace
 from conductor.graph.state import Job, Outcome, SpecialistResult, Usage
@@ -84,7 +85,8 @@ class SpecialistLoop:
 
     async def run(self, job: Job, meter: Meter) -> Outcome:
         sub = job.subtask
-        prompt = (Path(__file__).with_name("prompts") / f"{sub.specialist}_v1.md").read_text(
+        version = RESEARCHER_PROMPT_VERSION if sub.specialist == "researcher" else "v1"
+        prompt = (Path(__file__).with_name("prompts") / f"{sub.specialist}_{version}.md").read_text(
             encoding="utf-8"
         )
         tools = {
@@ -143,7 +145,9 @@ class SpecialistLoop:
 
         proof = None
         warnings: list[str] = []
-        context = Invocation(job.task_id, sub.id, sub.specialist, attempt=job.attempt)
+        context = Invocation(
+            job.task_id, sub.id, sub.specialist, attempt=job.attempt, prompt_version=version
+        )
         final = SpecialistResult(output="", sources=[], tool_calls_used=0, notes="")
         status = SubtaskStatus.FAILED
         error = None

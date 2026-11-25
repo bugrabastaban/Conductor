@@ -33,6 +33,7 @@ class Invocation:
     parent_id: str | None = None
     fault: FaultInjection | None = None
     run_index: int = 0
+    prompt_version: str = "v1"
 
 
 class ToolExecutor:
@@ -202,6 +203,7 @@ class ToolExecutor:
                 ts=self._clock.now(),
                 type=TraceType.TOOL_CALL,
                 agent=context.specialist,
+                prompt_version=context.prompt_version,
                 name=name if entry is not None else "unknown_tool",
                 status=status,
                 input=safe_trace(arguments, self._secrets),

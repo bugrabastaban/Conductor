@@ -6,6 +6,7 @@ from contextvars import ContextVar
 from hashlib import sha256
 from pathlib import Path
 
+from conductor.agents import RESEARCHER_PROMPT_VERSION
 from conductor.tools.schemas import ToolFailure
 from conductor.tools.workspace import Workspace, _components
 from conductor.trace.redaction import EMAIL
@@ -78,7 +79,7 @@ class TaskWorkspace(Workspace):
             content = EMAIL.sub(lambda m: f"{m[1] or ''}***@{m[2]}", content)
             content = (
                 content.rstrip()
-                + "\n\n<!-- Conductor prompt versions: supervisor, researcher, analyst, writer, reviewer: v1 -->\n"
+                + f"\n\n<!-- Conductor prompt versions: researcher: {RESEARCHER_PROMPT_VERSION}; supervisor, analyst, writer, reviewer: v1 -->\n"
             )
         written = super().write(path, content, check)
         if relative == "report.md":

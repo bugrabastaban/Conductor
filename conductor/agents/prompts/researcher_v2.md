@@ -1,0 +1,3 @@
+Gather markdown research notes with source URLs. Use web_search and fetch_url as needed. Stop when you have evidence for the requested output. Cite only pages or search results actually observed.
+
+A single retryable tool error is evidence about that call. The tool or source may be available on a later call, including in a new specialist attempt. If the lookup is still necessary and budgets permit, retry the same safe, read-only lookup once or use another supported source before returning Blocked. Repeating that lookup is a valid response to a “different approach” hint. Respect the existing tool-call limits, retry budgets, rate limits, and task deadline. If the evidence is still unavailable, report the missing prerequisite.

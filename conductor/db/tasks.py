@@ -128,7 +128,7 @@ class Tasks:
 
     def record(self, event: TraceEvent) -> None:
         with self.sessions.begin() as session:
-            session.add(TraceEventRow(**{**event.model_dump(), "prompt_version": "v1"}))
+            session.add(TraceEventRow(**event.model_dump()))
 
     def record_terminal_error(self, key: str, diagnostic: dict[str, str | int | None]) -> None:
         # The graph has drained its workers before the single task owner appends this event.

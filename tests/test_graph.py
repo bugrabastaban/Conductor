@@ -22,7 +22,7 @@ GOAL = "Compare the three cloud plans and email the recommendation."
 REPORT = "# Recommendation\nChoose Boreal for the lowest annual cost, $810."
 PUBLISHED = (
     REPORT
-    + "\n\n<!-- Conductor prompt versions: supervisor, researcher, analyst, writer, reviewer: v1 -->\n"
+    + "\n\n<!-- Conductor prompt versions: researcher: v2; supervisor, analyst, writer, reviewer: v1 -->\n"
 )
 EMAIL = {"to": "team@example.com", "subject": "Report", "body": "See the report."}
 
@@ -43,8 +43,8 @@ def response(obj):
     return LLMResponse(text=json.dumps(obj), tokens_in=10, tokens_out=3)
 
 
-def draft(*subs, confidence=0.8):
-    return response(dict(goal=GOAL, subtasks=list(subs), confidence=confidence))
+def draft(*subs, confidence=0.8, goal=GOAL):
+    return response(dict(goal=goal, subtasks=list(subs), confidence=confidence))
 
 
 def accepted():
@@ -88,7 +88,7 @@ class Harness:
         self.saver = InMemorySaver(serde=checkpoint_serializer())
         self.persist = lambda state: None
 
-    async def run(self, key="task"):
+    async def run(self, key="task", goal=GOAL):
         root = self.root / key
         workspace = TaskWorkspace(root, lambda: None)
         executor = make_tool_executor(
@@ -113,7 +113,7 @@ class Harness:
                 return await fake.generate(request)
 
         loop = SpecialistLoop(self.config, self.calls, Provider, executor, workspace, lambda: None)
-        return await run_graph(key, GOAL, self.config, supervisor, loop, self.saver, self.persist)
+        return await run_graph(key, goal, self.config, supervisor, loop, self.saver, self.persist)
 
 
 @pytest.mark.parametrize("attempted", [False, True])
