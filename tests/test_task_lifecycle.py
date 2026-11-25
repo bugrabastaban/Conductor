@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from itertools import count
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy import select, update
@@ -194,14 +195,15 @@ def test_queue_isolation_shutdown_recovery(tmp_path):
     asyncio.run(scenario())
 
 
-def test_timeout_prevents_late_tool_and_terminal_mutations(tmp_path):
+@pytest.mark.parametrize("phase", ["specialist", "review", "retry", "revision"])
+def test_timeout_prevents_late_tool_and_terminal_mutations(tmp_path, phase):
     async def scenario():
         engine = make_engine(f"sqlite:///{(tmp_path / 'db').as_posix()}")
         create_tables(engine)
         tasks = Tasks(
             sessionmaker(engine),
             FixedClock(datetime(2026, 1, 1, tzinfo=UTC)),
-            FixedIdGenerator(["task"]),
+            FixedIdGenerator(["task", "write-1", "write-2"]),
         )
         clock = [0]
 
@@ -209,8 +211,18 @@ def test_timeout_prevents_late_tool_and_terminal_mutations(tmp_path):
             async def generate(self, request):
                 if request.response_schema.__name__ == "Plan":
                     return await FakeLLM([draft(sub(1))]).generate(request)
-                clock[0] = 2
-                return await FakeLLM([write()]).generate(request)
+                if request.response_schema.__name__ == "ReviewCriteria":
+                    if phase == "review":
+                        clock[0] = 2
+                    from test_review_graph import rejected
+
+                    reply = rejected() if phase == "revision" else accepted()
+                else:
+                    job = json.loads(request.messages[1].content.split("\n", 1)[1])
+                    if phase == "specialist" or job["attempt"] == 2:
+                        clock[0] = 2
+                    reply = finish() if phase == "retry" or len(request.messages) > 2 else write()
+                return await FakeLLM([reply]).generate(request)
 
         cfg = config(tmp_path, task_timeout_s=1)
         runner = TaskService(

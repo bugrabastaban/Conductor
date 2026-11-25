@@ -175,9 +175,7 @@ class SpecialistLoop:
                         and result.path == "report.md"
                         and result.bytes_written
                     ):
-                        content = self.workspace.read("report.md", self.check)
-                        if content.strip():
-                            proof = digest(content)
+                        proof = self.workspace.report_receipt
                 except ApprovalRequired:
                     gated = True
                     observation = (

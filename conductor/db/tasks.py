@@ -93,6 +93,10 @@ class Tasks:
                     **sub.model_dump(mode="json"),
                     "status": outcomes[sub.id].status
                     if sub.id in outcomes
+                    and not (
+                        sub.id in state.get("claimed", [])
+                        and (final or outcomes[sub.id].status == "pending")
+                    )
                     else ("failed" if final else "running")
                     if sub.id in state.get("claimed", [])
                     else "pending",

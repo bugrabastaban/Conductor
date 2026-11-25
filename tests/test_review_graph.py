@@ -155,6 +155,20 @@ def test_fixture_fault_is_task_local_and_observed(tmp_path, mode, first, second)
     asyncio.run(run())
 
 
+def test_replaced_draft_cannot_receive_review_or_publication(tmp_path):
+    h = Harness(tmp_path, [draft(sub(1)), write(), finish()])
+
+    def change_draft(state):
+        item = state.get("outcomes", {}).get("s1")
+        if item and item.status == "in_review":
+            (tmp_path / "task" / "drafts" / "s1-1.md").write_text("replacement")
+
+    h.persist = change_draft
+    state = asyncio.run(h.run())
+    assert state["error"] == "report_unverified" and not h.reviewer.requests
+    assert not (tmp_path / "task" / "report.md").exists()
+
+
 def test_review_precedes_dependency_dispatch(tmp_path):
     h = Harness(
         tmp_path,

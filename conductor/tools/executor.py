@@ -189,6 +189,9 @@ class ToolExecutor:
                 "subtask_id": context.subtask_id,
                 "attempt": context.attempt,
             }
+            fault = context.fault or self._fault
+            if error and error.error == "injected_error" and fault and fault.tool == name:
+                meta["fault_mode"] = fault.mode
             if approval_id is not None:
                 meta["approval_id"] = approval_id
             event = TraceEvent(

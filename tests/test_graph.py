@@ -10,7 +10,7 @@ from conductor.agents.specialists import SpecialistLoop
 from conductor.agents.supervisor import Supervisor
 from conductor.config.settings import Settings
 from conductor.graph.report import TaskWorkspace
-from conductor.graph.state import merge_results
+from conductor.graph.state import checkpoint_serializer, merge_results
 from conductor.graph.workflow import run_graph, summarize
 from conductor.llm.base import FakeLLM, LLMResponse
 from conductor.llm.live import LiveCalls
@@ -81,7 +81,7 @@ class Harness:
         self.clock = FixedClock(datetime(2026, 1, 1, tzinfo=UTC))
         self.ids = FixedIdGenerator(str(i) for i in range(100))
         self.root = root
-        self.saver = InMemorySaver()
+        self.saver = InMemorySaver(serde=checkpoint_serializer())
         self.persist = lambda state: None
 
     async def run(self, key="task"):

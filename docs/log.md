@@ -22,3 +22,7 @@
 
 - T05 milestone — Added the tool-free Reviewer rubric and deterministic verdict. Reviewer tests passed (17). Next: checkpointed retries, review transitions, report publication and integration verification.
 - T05 milestone — Integrated per-attempt work and review records, independent budgets, reviewed report publication and fixture fault configuration. All 55 focused tests passed and strict mypy passed on 47 files. Remaining: deadline and independent-branch regressions, manual recovery evidence guide and full verification.
+
+- Done — Completed T05 review, bounded recovery, verified publication and offline regressions. Final make lint passed (87 formatted files, 47 files checked by strict mypy). Final make test passed all 233 tests in 18.75 seconds.
+- Manual — The owner-run live fixture demo must demonstrate the injected web_search error, subsequent accepted source evidence and a matching published report for the same task. [Verification commands](t05-verification.md)
+- Next — Await T05 acceptance. The T04 confidence and sensitive-action rules remain in effect until T06.

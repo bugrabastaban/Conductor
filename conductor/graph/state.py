@@ -1,4 +1,4 @@
-"""Serializable graph channels. Only branch outcomes accept concurrent writes."""
+"""Serializable graph channels. Only immutable per-attempt history entries accept concurrent writes."""
 
 from typing import Annotated, TypedDict
 

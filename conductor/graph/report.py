@@ -15,15 +15,22 @@ class TaskWorkspace(Workspace):
     def __init__(self, root: Path, check: Callable[[], None]) -> None:
         super().__init__(root)
         self.check = check
+        self._receipt: ContextVar[str | None] = ContextVar("report_write_receipt", default=None)
         self._draft: ContextVar[str | None] = ContextVar("writer_draft", default=None)
 
     @contextmanager
     def attempt(self, subtask: str, number: int) -> Iterator[None]:
         token = self._draft.set(f"drafts/{subtask}-{number}.md")
+        receipt = self._receipt.set(None)
         try:
             yield
         finally:
+            self._receipt.reset(receipt)
             self._draft.reset(token)
+
+    @property
+    def report_receipt(self) -> str | None:
+        return self._receipt.get()
 
     def _path(self, relative: str) -> str:
         parts = _components(relative)
@@ -73,4 +80,7 @@ class TaskWorkspace(Workspace):
                 content.rstrip()
                 + "\n\n<!-- Conductor prompt versions: supervisor, researcher, analyst, writer, reviewer: v1 -->\n"
             )
-        return super().write(path, content, check)
+        written = super().write(path, content, check)
+        if relative == "report.md":
+            self._receipt.set(sha256(content.encode("utf-8")).hexdigest())
+        return written

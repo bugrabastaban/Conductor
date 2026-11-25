@@ -214,7 +214,11 @@ async def run_graph(
                 "dependency_observations": job.dependency_evidence,
                 "delivery_warnings": candidate.warnings,
             }
-            result = await assess(config, loop.calls, loop.factory, evidence, meter.observe)
+            try:
+                result = await assess(config, loop.calls, loop.factory, evidence, meter.observe)
+            except TimeoutError as error:
+                loop.check()
+                raise RuntimeError("Reviewer provider timed out") from error
             loop.check()
             candidate.review = result
             candidate.feedback = result.feedback
