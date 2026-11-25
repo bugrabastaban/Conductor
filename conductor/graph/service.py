@@ -13,6 +13,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from conductor.agents.specialists import Meter, SpecialistLoop
 from conductor.agents.supervisor import Supervisor
 from conductor.config.settings import Settings
+from conductor.db.approvals import Approvals
 from conductor.db.tasks import Tasks
 from conductor.graph.report import TaskWorkspace
 from conductor.graph.state import State
@@ -35,6 +36,7 @@ class TaskService:
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self.tasks, self.settings, self.calls, self.factory = tasks, settings, calls, factory
+        self.approvals = Approvals(tasks, settings.max_subtasks)
         self.saver, self.workspace, self.time = saver, workspace, monotonic
         self.active: set[asyncio.Task[None]] = set()
         self.closing = False

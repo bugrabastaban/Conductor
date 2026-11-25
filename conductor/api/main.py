@@ -14,6 +14,7 @@ from psycopg import AsyncConnection
 from sqlalchemy import URL, make_url
 from sqlalchemy.orm import sessionmaker
 
+from conductor.api.approvals import router as approval_router
 from conductor.api.tasks import router
 from conductor.config.providers import make_live_calls, make_llm_provider
 from conductor.config.settings import Settings
@@ -85,6 +86,7 @@ def create_app(
 
     application = FastAPI(title="Conductor", lifespan=lifespan)
     application.include_router(router)
+    application.include_router(approval_router)
 
     @application.get("/health")
     async def health() -> dict[str, Literal["ok"]]:

@@ -1,0 +1,195 @@
+"""Durable human decisions and their minimal, redacted trace events."""
+
+import hashlib
+import json
+from datetime import UTC
+from typing import Literal
+
+from pydantic import Field, JsonValue
+from sqlalchemy import func, select, update
+from sqlalchemy.orm import Session
+
+from conductor.agents.plan_validation import validate_plan
+from conductor.db.models import ApprovalRow, TaskRow, TraceEventRow
+from conductor.db.tasks import Tasks
+from conductor.schemas import (
+    Approval,
+    ApprovalContext,
+    ApprovalDecision,
+    ApprovalStatus,
+    ApprovalTrigger,
+    Schema,
+)
+from conductor.tools.schemas import SendEmailInput
+from conductor.tools.workspace import MAX_FILE_BYTES
+
+
+class Resolution(Schema):
+    decision: ApprovalDecision
+    payload: JsonValue = None
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class Intent(Schema):
+    task_id: str
+    subtask_id: str | None = None
+    trigger: ApprovalTrigger
+    occurrence: str
+    proposal: JsonValue
+    reasoning: str
+
+    @property
+    def id(self) -> str:
+        identity = [self.task_id, self.subtask_id, self.trigger, self.occurrence]
+        return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
+def snapshot(row: ApprovalRow) -> Approval:
+    data = {k: getattr(row, k) for k in Approval.model_fields}
+    for key in ("created_at", "resolved_at"):
+        if data[key] and data[key].tzinfo is None:
+            data[key] = data[key].replace(tzinfo=UTC)
+    return Approval.model_validate(data)
+
+
+class AlreadyResolved(Exception):
+    pass
+
+
+class Approvals:
+    def __init__(self, tasks: Tasks, max_subtasks: int) -> None:
+        self.tasks, self.max_subtasks = tasks, max_subtasks
+
+    def get(self, key: str) -> Approval:
+        with self.tasks.sessions() as session:
+            row = session.get(ApprovalRow, key)
+            if row is None:
+                raise KeyError(key)
+            return snapshot(row)
+
+    def list(
+        self, status: ApprovalStatus | None = None, task_id: str | None = None
+    ) -> list[Approval]:
+        query = select(ApprovalRow)
+        if status:
+            query = query.where(ApprovalRow.status == status)
+        if task_id:
+            query = query.where(ApprovalRow.task_id == task_id)
+        with self.tasks.sessions() as session:
+            return [
+                snapshot(row)
+                for row in session.scalars(query.order_by(ApprovalRow.created_at, ApprovalRow.id))
+            ]
+
+    def _event(
+        self,
+        session: Session,
+        row: ApprovalRow,
+        kind: Literal["approval_requested", "approval_resolved"],
+    ) -> None:
+        last = session.scalar(
+            select(func.max(TraceEventRow.seq)).where(TraceEventRow.task_id == row.task_id)
+        )
+        session.add(
+            TraceEventRow(
+                id=self.tasks.ids.new_id(),
+                task_id=row.task_id,
+                seq=(last or 0) + 1,
+                ts=self.tasks.clock.now(),
+                type=kind,
+                name=row.trigger,
+                status="escalated" if row.status == "pending" else "ok",
+                input=None,
+                output=None,
+                meta={
+                    "approval_id": row.id,
+                    "subtask_id": row.subtask_id,
+                    "level": row.level,
+                    "decision": row.decision,
+                },
+            )
+        )
+        session.flush()
+
+    def create(self, session: Session, intent: Intent, context: ApprovalContext) -> None:
+        if session.get(ApprovalRow, intent.id) is not None:
+            return
+        notify = intent.trigger == "budget_exceeded"
+        now = self.tasks.clock.now()
+        row = ApprovalRow(
+            id=intent.id,
+            task_id=intent.task_id,
+            subtask_id=intent.subtask_id,
+            level="notify"
+            if notify
+            else "approve_plan"
+            if intent.trigger == "low_plan_confidence"
+            else "approve_action",
+            trigger=intent.trigger,
+            status="resolved" if notify else "pending",
+            created_at=now,
+            resolved_at=now if notify else None,
+            context=context.model_dump(mode="json"),
+            proposed_action=intent.proposal,
+            reasoning=intent.reasoning,
+            related_memories=[],
+        )
+        session.add(row)
+        self._event(session, row, "approval_requested")
+        if notify:
+            self._event(session, row, "approval_resolved")
+
+    def resolve(self, key: str, body: Resolution) -> Approval:
+        with self.tasks.sessions.begin() as session:
+            row = session.get(ApprovalRow, key)
+            if row is None:
+                raise KeyError(key)
+            if row.status != "pending":
+                raise AlreadyResolved
+            payload = body.payload
+            if body.decision == "modify":
+                if row.trigger == "low_plan_confidence":
+                    plan = validate_plan(json.dumps(payload), max_subtasks=self.max_subtasks).plan
+                    if plan is None:
+                        raise ValueError
+                    payload = plan.model_dump(mode="json")
+                elif row.trigger == "sensitive_tool":
+                    payload = SendEmailInput.model_validate(payload).model_dump(mode="json")
+                elif (
+                    not isinstance(payload, str)
+                    or not payload.strip()
+                    or len(payload.encode())
+                    > (2000 if row.trigger == "repeated_subtask_failure" else MAX_FILE_BYTES)
+                ):
+                    raise ValueError
+            elif payload is not None:
+                raise ValueError
+            # Lock the parent to serialize resolution of distinct siblings as well.
+            session.execute(select(TaskRow.id).where(TaskRow.id == row.task_id).with_for_update())
+            won = session.scalar(
+                update(ApprovalRow)
+                .where(ApprovalRow.id == key, ApprovalRow.status == "pending")
+                .values(
+                    status="resolved",
+                    decision=body.decision,
+                    payload=payload,
+                    note=body.note,
+                    resolved_at=self.tasks.clock.now(),
+                )
+                .returning(ApprovalRow.id)
+            )
+            if won is None:
+                raise AlreadyResolved
+            session.refresh(row)
+            self._event(session, row, "approval_resolved")
+            if not session.scalar(
+                select(ApprovalRow.id)
+                .where(ApprovalRow.task_id == row.task_id, ApprovalRow.status == "pending")
+                .limit(1)
+            ):
+                session.execute(
+                    update(TaskRow)
+                    .where(TaskRow.id == row.task_id, TaskRow.status == "awaiting_approval")
+                    .values(status="queued")
+                )
+            return snapshot(row)
