@@ -13,7 +13,7 @@ router = APIRouter(prefix="/approvals")
 async def approvals(
     runner: Service, status: ApprovalStatus | None = None, task_id: str | None = None
 ) -> list[Approval]:
-    return runner.approvals.list(status, task_id)
+    return runner.approvals.find(status, task_id)
 
 
 @router.get("/{key}")

@@ -55,3 +55,35 @@ def test_invalid_then_concurrent_resolve(repo):
     with ThreadPoolExecutor(2) as pool:
         assert sorted(pool.map(resolve, range(2))) == ["conflict", "resolved"]
     assert resolve(0) == "conflict"
+
+
+def test_low_confidence_interrupt_and_trusted_resume(tmp_path):
+    import asyncio
+    from test_graph import Harness, draft, sub, write, finish
+    from conductor.schemas import Approval
+
+    h = Harness(tmp_path, [draft(sub(1), confidence=0.1), write(), finish()])
+    paused = asyncio.run(h.run())
+    intent = Intent.model_validate(paused["intents"][0])
+    assert intent.trigger == "low_plan_confidence" and len(h.fake.requests) == 1
+    now = h.clock.now()
+
+    def decision(key):
+        assert key == intent.id
+        return Approval(
+            id=key,
+            task_id="task",
+            level="approve_plan",
+            trigger=intent.trigger,
+            status="resolved",
+            context=ApprovalContext(goal=paused["goal"], step="plan"),
+            proposed_action=intent.proposal,
+            reasoning=intent.reasoning,
+            related_memories=[],
+            decision="approve",
+            created_at=now,
+            resolved_at=now,
+        )
+
+    done = asyncio.run(h.run(read_decision=decision, resume=True))
+    assert done["result"] and not done["error"] and done["approvals"] == [intent.id]

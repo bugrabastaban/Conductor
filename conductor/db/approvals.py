@@ -67,7 +67,7 @@ class Approvals:
                 raise KeyError(key)
             return snapshot(row)
 
-    def list(
+    def find(
         self, status: ApprovalStatus | None = None, task_id: str | None = None
     ) -> list[Approval]:
         query = select(ApprovalRow)
@@ -80,6 +80,13 @@ class Approvals:
                 snapshot(row)
                 for row in session.scalars(query.order_by(ApprovalRow.created_at, ApprovalRow.id))
             ]
+
+    def for_subtask(self, task_id: str, subtask_id: str) -> list[Approval]:
+        return [
+            record
+            for record in self.find(ApprovalStatus.RESOLVED, task_id)
+            if record.subtask_id == subtask_id
+        ]
 
     def _event(
         self,

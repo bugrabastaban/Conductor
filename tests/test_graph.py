@@ -88,7 +88,7 @@ class Harness:
         self.saver = InMemorySaver(serde=checkpoint_serializer())
         self.persist = lambda state: None
 
-    async def run(self, key="task", goal=GOAL):
+    async def run(self, key="task", goal=GOAL, *, read_decision=None, resume=False):
         root = self.root / key
         workspace = TaskWorkspace(root, lambda: None)
         executor = make_tool_executor(
@@ -113,7 +113,17 @@ class Harness:
                 return await fake.generate(request)
 
         loop = SpecialistLoop(self.config, self.calls, Provider, executor, workspace, lambda: None)
-        return await run_graph(key, goal, self.config, supervisor, loop, self.saver, self.persist)
+        return await run_graph(
+            key,
+            goal,
+            self.config,
+            supervisor,
+            loop,
+            self.saver,
+            self.persist,
+            read_decision=read_decision,
+            resume=resume,
+        )
 
 
 @pytest.mark.parametrize("attempted", [False, True])

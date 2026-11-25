@@ -6,16 +6,18 @@ from typing import Any, cast
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
-from langgraph.types import Send
+from langgraph.types import Command, Send, interrupt
 
 from conductor.agents.plan_validation import ready_subtasks, topological_order, validate_plan
 from conductor.agents.reviewer import assess
 from conductor.agents.specialists import Meter, SpecialistLoop, digest
 from conductor.agents.supervisor import InvalidPlan, Supervisor
 from conductor.config.settings import Settings
+from conductor.db.approvals import Intent
+from conductor.graph.decisions import apply_decisions, requests
 from conductor.graph.state import Job, Outcome, State, Usage
 from conductor.llm.base import StructuredOutputError
-from conductor.schemas import Specialist, SubtaskStatus
+from conductor.schemas import Approval, ApprovalTrigger, Specialist, SubtaskStatus
 from conductor.tools.schemas import ToolFailure
 
 
@@ -57,6 +59,9 @@ async def run_graph(
     saver: BaseCheckpointSaver[Any],
     persist: Callable[[State], None],
     meters: dict[str, Meter] | None = None,
+    *,
+    read_decision: Callable[[str], Approval] | None = None,
+    resume: bool = False,
 ) -> State:
     accounting = meters if meters is not None else {}
     workers: set[asyncio.Task[Any]] = set()
@@ -83,7 +88,14 @@ async def run_graph(
         if not validate_plan(state["plan"], max_subtasks=config.max_subtasks).valid:
             return {"error": "invalid_plan"}
         if state["plan"].confidence < config.plan_confidence_min:
-            return {"error": "approval_required"}
+            intent = Intent(
+                task_id=task_id,
+                trigger=ApprovalTrigger.LOW_PLAN_CONFIDENCE,
+                occurrence="plan",
+                proposal=state["plan"].model_dump(mode="json"),
+                reasoning="Validated plan is below the confidence threshold.",
+            )
+            return {"intents": [intent.model_dump(mode="json")]}
         return {}
 
     async def execute(state: State) -> State:
@@ -91,7 +103,13 @@ async def run_graph(
         outcomes: dict[str, Outcome] = {}
         for key, record in sorted(
             state["history"].items(),
-            key=lambda item: (item[1].attempt, item[0].endswith(":review")),
+            key=lambda item: (
+                item[1].attempt,
+                item[0].endswith(":human"),
+                item[0].endswith(":review"),
+                int(item[0].split(":")[2]) if len(item[0].split(":")) == 4 else 0,
+                item[0].endswith(":work"),
+            ),
         ):
             outcomes[key.split(":")[0]] = record
         state = {**state, "outcomes": outcomes}
@@ -115,10 +133,22 @@ async def run_graph(
             "error": error,
             **summarize(state),
         }
+        intents = requests(state)
+        for intent in intents:
+            if intent["trigger"] == "low_review_score":
+                key = str(intent["subtask_id"])
+                candidate = outcomes[key]
+                if candidate.report_hash:
+                    intent["proposal"] = loop.workspace.candidate(
+                        key, candidate.attempt, candidate.report_hash
+                    )
+        update["intents"] = intents
         persist({**state, **update})
         return update
 
     def dispatch(state: State) -> list[Send] | str:
+        if state.get("intents"):
+            return "await_decision"
         if not state["claimed"]:
             return "synthesis"
         terminal = topological_order(state["plan"])[-1].id
@@ -127,6 +157,7 @@ async def run_graph(
             if sub.id not in state["claimed"]:
                 continue
             prior = state["outcomes"].get(sub.id)
+            continuing = prior is not None and prior.continuation is not None
             reviewing = prior is not None and prior.status == SubtaskStatus.IN_REVIEW
             records = [
                 v
@@ -148,7 +179,10 @@ async def run_graph(
                         subtask=sub,
                         terminal=sub.id == terminal,
                         dependencies={key: state["outcomes"][key].result for key in sub.depends_on},
-                        attempt=(prior.attempt + int(not reviewing)) if prior else 1,
+                        continuation=prior if continuing else None,
+                        attempt=(prior.attempt + int(not reviewing and not continuing))
+                        if prior
+                        else 1,
                         failures=prior.failures if prior else 0,
                         review_cycles=prior.review_cycles if prior else 0,
                         feedback=prior.feedback[:2000] if prior and prior.feedback else None,
@@ -172,6 +206,8 @@ async def run_graph(
         try:
             key = f"{state.subtask.id}:{state.attempt}"
             if state.candidate is None:
+                if state.continuation:
+                    key += f":{state.continuation.result.tool_calls_used}"
                 key += ":work"
                 with loop.workspace.attempt(state.subtask.id, state.attempt):
                     outcome = await loop.run(state, new_meter(key))
@@ -270,7 +306,12 @@ async def run_graph(
             ordered = topological_order(state["plan"])
             terminal = state.get("outcomes", {}).get(ordered[-1].id)
             use_prior = state.get("error") or (
-                terminal and terminal.status == SubtaskStatus.SKIPPED
+                terminal
+                and (
+                    terminal.status == SubtaskStatus.SKIPPED
+                    or terminal.email_invocation == "executed"
+                    and not terminal.report_hash
+                )
             )
             candidates = reversed(ordered) if use_prior else reversed(ordered[-1:])
             for sub in candidates:
@@ -292,7 +333,17 @@ async def run_graph(
         persist(state)
         return {}
 
+    def await_decision(state: State) -> State:
+        interrupt([Intent.model_validate(raw).id for raw in state["intents"]])
+        if read_decision is None:
+            raise RuntimeError("Approval repository unavailable")
+        return apply_decisions(state, read_decision, loop.workspace)
+
     builder = StateGraph(State)
+    builder.add_node("await_decision", await_decision)
+    builder.add_conditional_edges(
+        "await_decision", lambda s: "synthesis" if s.get("rejected") else "execute"
+    )
     builder.add_node("intake", intake)
     builder.add_node("plan", plan)
     builder.add_node("validate_plan", validate)
@@ -303,7 +354,10 @@ async def run_graph(
     builder.add_edge("intake", "plan")
     builder.add_edge("plan", "validate_plan")
     builder.add_conditional_edges(
-        "validate_plan", lambda s: "synthesis" if s.get("error") else "execute"
+        "validate_plan",
+        lambda s: (
+            "synthesis" if s.get("error") else "await_decision" if s.get("intents") else "execute"
+        ),
     )
     for name in ("researcher", "analyst", "writer", "reviewer"):
         builder.add_node(name, worker, input_schema=Job)
@@ -313,17 +367,23 @@ async def run_graph(
     builder.add_edge("deliver", END)
     graph = builder.compile(checkpointer=saver)
     try:
-        result = await graph.ainvoke(
-            {"task_id": task_id, "goal": goal},
-            {
-                "configurable": {"thread_id": task_id},
-                "max_concurrency": config.max_parallel,
-                "recursion_limit": 12
-                + 4
-                * config.max_subtasks
-                * (1 + config.max_review_cycles + config.max_subtask_retries),
-            },
-        )
+        from langchain_core.runnables import RunnableConfig
+
+        graph_config: RunnableConfig = {
+            "configurable": {"thread_id": task_id},
+            "max_concurrency": config.max_parallel,
+            "recursion_limit": 12
+            + 12
+            * config.max_subtasks
+            * (1 + config.max_review_cycles + config.max_subtask_retries),
+        }
+        initial: State | Command | None = {"task_id": task_id, "goal": goal}
+        if resume:
+            snapshot = await graph.aget_state(graph_config)
+            if not snapshot.next:
+                return cast(State, snapshot.values)
+            initial = Command(resume=True) if snapshot.interrupts else None
+        result = await graph.ainvoke(initial, graph_config, durability="sync")
         return cast(State, result)
     finally:
         pending = tuple(workers)

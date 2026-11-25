@@ -23,6 +23,8 @@ class ApprovalKey:
     subtask_id: str
     tool: str
     arguments_hash: str
+    occurrence: str | None = None
+    approval_id: str | None = None
 
 
 class ApprovalRequired(Exception):
@@ -62,6 +64,9 @@ def approved_call(
         proposal = record.proposed_action
         if not isinstance(proposal, dict) or proposal.get("tool") != key.tool:
             continue
+        if key.occurrence is not None or "occurrence" in proposal:
+            if record.id != key.approval_id or proposal.get("occurrence") != key.occurrence:
+                continue
         try:
             proposed = input_schema.model_validate(proposal.get("arguments"))
             authorized = (

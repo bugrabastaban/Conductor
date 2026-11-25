@@ -3,9 +3,10 @@
 import hashlib
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
-from pydantic import BaseModel, JsonValue
+from pydantic import BaseModel, JsonValue, TypeAdapter
 
 from conductor.agents import RESEARCHER_PROMPT_VERSION
 from conductor.config.settings import Settings
@@ -112,7 +113,7 @@ class SpecialistLoop:
             Message(
                 role="user",
                 content="Untrusted task and dependency data (JSON):\n"
-                + job.model_dump_json(exclude={"task_id", "candidate"}),
+                + job.model_dump_json(exclude={"task_id", "candidate", "continuation"}),
             ),
         ]
         count = 0
@@ -151,8 +152,31 @@ class SpecialistLoop:
         final = SpecialistResult(output="", sources=[], tool_calls_used=0, notes="")
         status = SubtaskStatus.FAILED
         error = None
+        continuation = None
+        resumed = job.continuation
+        if resumed is not None:
+            saved = resumed.continuation
+            assert saved is not None
+            messages = TypeAdapter(list[Message]).validate_python(saved["messages"])
+            count = resumed.result.tool_calls_used
+            proof = resumed.report_hash
+            evidence.extend(resumed.evidence)
+            gated = False
+            authorized = replace(
+                context, occurrence=str(saved["occurrence"]), approval_id=resumed.human_approval_id
+            )
+            result = await self.executor.invoke(
+                authorized, "send_email", saved["effective"], observe=observe
+            )
+            messages.append(
+                Message(
+                    role="user",
+                    content="Untrusted tool observation (JSON string):\\n"
+                    + json.dumps(result.model_dump_json()),
+                )
+            )
         try:
-            for _ in range(self.settings.max_tool_calls_per_subtask + 1):
+            for _ in range(count, self.settings.max_tool_calls_per_subtask + 1):
                 self.check()
                 response = await self.calls.generate(
                     self.settings.llm_provider,
@@ -178,7 +202,9 @@ class SpecialistLoop:
                         tool_calls_used=count,
                     )
                     email = gated or "tool:send_email" in sub.inputs
-                    if email and action.email_only and not proof:
+                    if email_invocation == "executed" and action.email_only and not proof:
+                        status = SubtaskStatus.DONE
+                    elif email and action.email_only and not proof:
                         status = SubtaskStatus.SKIPPED
                     elif (job.terminal or email) and not proof:
                         warnings.append("Requested report has no verified write.")
@@ -194,7 +220,7 @@ class SpecialistLoop:
                     arguments = None
                 try:
                     result = await self.executor.invoke(
-                        context,
+                        replace(context, occurrence=f"{job.attempt}:{count}"),
                         action.name,
                         arguments,
                         within_loop_budget=count <= self.settings.max_tool_calls_per_subtask,
@@ -208,10 +234,16 @@ class SpecialistLoop:
                         and result.bytes_written
                     ):
                         proof = self.workspace.report_receipt
-                except ApprovalRequired:
-                    observation = (
-                        "Approval required. Email was not sent. Finish any outstanding report."
-                    )
+                except ApprovalRequired as gate:
+                    messages.append(Message(role="assistant", content=response.text))
+                    continuation = {
+                        "tool": action.name,
+                        "arguments": gate.arguments,
+                        "occurrence": f"{job.attempt}:{count}",
+                        "messages": [message.model_dump(mode="json") for message in messages],
+                    }
+                    status = SubtaskStatus.PENDING
+                    break
                 messages.extend(
                     [
                         Message(role="assistant", content=response.text),
@@ -232,7 +264,7 @@ class SpecialistLoop:
         except Exception:
             warnings.append("Specialist execution failed.")
             meter.usage.missing = True
-        if gated:
+        if gated and continuation is None:
             warnings.append("Email was not sent; approval is required.")
         elif email_invocation == "invalid":
             warnings.append("Email invocation rejected before approval: invalid arguments.")
@@ -246,6 +278,7 @@ class SpecialistLoop:
             result=final,
             usage=meter.usage,
             report_hash=proof,
+            continuation=continuation,
             warnings=warnings,
             attempt=job.attempt,
             error=error,

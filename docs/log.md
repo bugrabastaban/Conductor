@@ -44,3 +44,4 @@
 - **Report quality.** The report gave annual costs of $810 for Boreal, $960 for Harbor, and $1,260 for Summit. It recommended Boreal for basic requirements and Harbor for additional storage and support. The published report lacks explicit source URLs. This remains an outstanding report-quality limitation outside the fault-recovery acceptance criterion.
 
 - T06 milestone 1 — Added the approval repository, atomic conditional resolution, approval trace records, and API routes. The focused concurrent resolution test passed (1). Next are checkpoint transitions, recovery, and verification. Approval SSE delivery is deferred to T07 by owner decision.
+- T06 milestone 2 — Added checkpointed approval intents, a separate interrupt node, exact sensitive-call continuations and bounded human recovery/override transitions. Two focused repository and graph tests passed. Next are task-service reconciliation, outbox publication, and integration coverage.

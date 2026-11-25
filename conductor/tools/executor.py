@@ -34,6 +34,8 @@ class Invocation:
     fault: FaultInjection | None = None
     run_index: int = 0
     prompt_version: str = "v1"
+    occurrence: str | None = None
+    approval_id: str | None = None
 
 
 class ToolExecutor:
@@ -138,7 +140,12 @@ class ToolExecutor:
                         "action_blocked", "Sensitive action already gated for this subtask."
                     )
                 key = ApprovalKey(
-                    context.task_id, context.subtask_id, name, arguments_hash(validated)
+                    context.task_id,
+                    context.subtask_id,
+                    name,
+                    arguments_hash(validated),
+                    context.occurrence,
+                    context.approval_id,
                 )
                 approval_id = approved_call(self._approvals, key, metadata.input_schema)
                 if approval_id is None:

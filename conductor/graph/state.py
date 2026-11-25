@@ -50,6 +50,8 @@ class Outcome(BaseModel):
     review_cycles: int = 0
     feedback: str | None = None
     warnings: list[str] = Field(default_factory=list)
+    continuation: dict[str, JsonValue] | None = None
+    human_approval_id: str | None = None
     report_hash: str | None = None
     usage: Usage = Field(default_factory=Usage)
 
@@ -65,6 +67,9 @@ class State(TypedDict, total=False):
     task_id: str
     goal: str
     memories: list[MemorySeed]
+    intents: list[dict[str, JsonValue]]
+    grants: list[str]
+    rejected: bool
     approvals: list[str]
     plan: Plan
     planning_usage: Usage
@@ -92,6 +97,7 @@ class Job(BaseModel):
     previous_output: str | None = None
     prior_evidence: list[dict[str, JsonValue]] = Field(default_factory=list)
     dependency_evidence: dict[str, list[dict[str, JsonValue]]] = Field(default_factory=dict)
+    continuation: Outcome | None = None
     candidate: Outcome | None = None
 
 
