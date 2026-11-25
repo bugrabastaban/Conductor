@@ -5,22 +5,23 @@ import logging
 import time
 from collections.abc import Callable
 from contextlib import suppress
+from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from conductor.agents.specialists import Meter, SpecialistLoop
 from conductor.agents.supervisor import Supervisor
 from conductor.config.settings import Settings
-from conductor.db.approvals import Approvals
+from conductor.db.approvals import Approvals, Intent
 from conductor.db.tasks import Tasks
 from conductor.graph.report import TaskWorkspace
 from conductor.graph.state import State
-from conductor.graph.workflow import run_graph, usage_summary
+from conductor.graph.workflow import run_graph, summarize, usage_summary
 from conductor.llm.base import LLMProvider
 from conductor.llm.live import LiveCalls, ReplayMiss, RetryExhausted
-from conductor.schemas import Task, TaskCreate
+from conductor.schemas import ApprovalTrigger, Task, TaskCreate
 from conductor.tools.builtins import make_tool_executor
 
 
@@ -40,6 +41,26 @@ class TaskService:
         self.saver, self.workspace, self.time = saver, workspace, monotonic
         self.active: set[asyncio.Task[None]] = set()
         self.closing = False
+
+    async def reconcile(self) -> None:
+        for key in self.tasks.recoverable():
+            cp = await self.saver.aget_tuple({"configurable": {"thread_id": key}})
+            if cp is None:
+                continue
+            values = cp.checkpoint["channel_values"]
+            if values.get("intents") or any(
+                a.level != "notify" for a in self.approvals.find(task_id=key)
+            ):
+                # A durable approval barrier stops the active clock at its checkpoint.
+                interrupted = any(
+                    channel == "__interrupt__" for _, channel, _ in cp.pending_writes or ()
+                )
+                end = (
+                    datetime.fromisoformat(cp.checkpoint["ts"])
+                    if interrupted
+                    else self.tasks.clock.now()
+                )
+                self.tasks.requeue(key, end)
 
     def start(self) -> None:
         self.tasks.recover()
@@ -71,9 +92,37 @@ class TaskService:
             worker.cancel()
         await asyncio.gather(*workers, return_exceptions=True)
 
+    def notify_budget(self, state: State, elapsed: float) -> None:
+        cost = state.get("totals")
+        if cost and cost.cost_usd > self.settings.soft_budget_usd:
+            intent = Intent(
+                task_id=state["task_id"],
+                trigger=ApprovalTrigger.BUDGET_EXCEEDED,
+                occurrence="budget",
+                proposal={
+                    "cost_usd": cost.cost_usd,
+                    "soft_budget_usd": self.settings.soft_budget_usd,
+                },
+                reasoning="Observed notional cost exceeded the soft budget.",
+            )
+            self.approvals.materialize(
+                {**state, "intents": [intent.model_dump(mode="json")]}, elapsed, waiting=False
+            )
+
+    def pause(self, state: State, elapsed: float) -> None:
+        values: State = {**state, **summarize(state)}
+        self.tasks.progress(state["task_id"], values, elapsed)
+        self.notify_budget(values, elapsed)
+        self.approvals.materialize(values, elapsed, waiting=True)
+
     async def run(self, task: Task) -> None:
         started = self.time()
-        deadline = started + self.settings.task_timeout_s
+        remaining = self.settings.task_timeout_s - task.totals.duration_ms / 1000
+        deadline = started + remaining
+
+        def elapsed() -> float:
+            return task.totals.duration_ms + (self.time() - started) * 1000
+
         closed = False
         meters: dict[str, Meter] = {}
         latest: State = {}
@@ -88,7 +137,8 @@ class TaskService:
             nonlocal latest
             check()
             latest = state
-            self.tasks.progress(task.id, state, (self.time() - started) * 1000)
+            self.tasks.progress(task.id, state, elapsed())
+            self.notify_budget(state, elapsed())
 
         state: State
         retry_error: RetryExhausted | None = None
@@ -101,6 +151,7 @@ class TaskService:
                 self.tasks.clock,
                 self.tasks.ids,
                 workspace=root,
+                approvals=self.approvals,
                 fault=self.settings.fault_injection
                 if self.settings.tools_mode == "fixture"
                 else None,
@@ -113,7 +164,22 @@ class TaskService:
                 max_subtasks=self.settings.max_subtasks,
             )
             loop = SpecialistLoop(self.settings, self.calls, self.factory, executor, root, check)
-            async with asyncio.timeout(self.settings.task_timeout_s):
+            snapshot = await self.saver.aget_tuple({"configurable": {"thread_id": task.id}})
+            if snapshot is not None:
+                latest = cast(State, snapshot.checkpoint["channel_values"])
+                if latest.get("intents") and any(
+                    channel == "__interrupt__" for _, channel, _ in snapshot.pending_writes or ()
+                ):
+                    ids = [Intent.model_validate(raw).id for raw in latest["intents"]]
+                    resolved = {
+                        r.id for r in self.approvals.find(task_id=task.id) if r.status == "resolved"
+                    }
+                    if not resolved.issuperset(ids):
+                        self.pause(latest, elapsed())
+                        return
+                executor.restore(self.tasks.tool_events(task.id), self.tasks.clock.now())
+            check()
+            async with asyncio.timeout(remaining):
                 state = await run_graph(
                     task.id,
                     task.goal,
@@ -123,8 +189,13 @@ class TaskService:
                     self.saver,
                     progress,
                     meters,
+                    read_decision=self.approvals.get,
+                    resume=snapshot is not None,
                 )
                 check()
+                if state.get("intents"):
+                    self.pause(state, elapsed())
+                    return
         except TimeoutError:
             state = {"error": "timeout"}
         except ReplayMiss:
@@ -146,7 +217,8 @@ class TaskService:
             ]
             warnings.append("Execution stopped early; usage includes only observed responses.")
             state = {**latest, **usage_summary(usages, warnings), **state}
-        self.tasks.progress(task.id, state, (self.time() - started) * 1000, final=True)
+        self.tasks.progress(task.id, state, elapsed(), final=True)
+        self.notify_budget({**state, "task_id": task.id, "goal": task.goal}, elapsed())
         if retry_error is not None:
             model = self.settings.llm_model
             diagnostic: dict[str, str | int | None] = {

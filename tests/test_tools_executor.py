@@ -310,7 +310,7 @@ def approval_for(arguments):
         trigger="sensitive_tool",
         status="resolved",
         context=ApprovalContext(goal="Write notes", step="email"),
-        proposed_action={"tool": "send_email", "arguments": arguments},
+        proposed_action={"tool": "send_email", "arguments": arguments, "occurrence": "1:1"},
         reasoning="Test sensitive call",
         related_memories=[],
         decision="approve",
@@ -338,6 +338,7 @@ def test_approval_gate_checks_exact_trusted_record(tmp_path):
         "body": "raw private body sample-key-must-not-appear",
     }
     valid = approval_for(arguments)
+    authorized = replace(WRITER, occurrence="1:1", approval_id=valid.id)
 
     async def run():
         mismatches = [
@@ -354,12 +355,12 @@ def test_approval_gate_checks_exact_trusted_record(tmp_path):
         for record in mismatches:
             source.records = [] if record is None else [record]
             with pytest.raises(ApprovalRequired) as gated:
-                await executor.invoke(WRITER, "send_email", arguments)
+                await executor.invoke(authorized, "send_email", arguments)
             assert gated.value.key.arguments_hash == arguments_hash(SendEmailInput(**arguments))
             assert not (workspace / "outbox").exists()
         source.records = [valid]
         result = await executor.invoke(
-            WRITER, "send_email", dict(reversed(list(arguments.items())))
+            authorized, "send_email", dict(reversed(list(arguments.items())))
         )
         assert result.simulated
         assert json.loads((workspace / result.path).read_text(encoding="utf-8")) == arguments
@@ -398,9 +399,13 @@ def test_modified_approval_only_authorizes_effective_arguments(tmp_path):
 
     async def run():
         with pytest.raises(ApprovalRequired):
-            await executor.invoke(WRITER, "send_email", original)
+            await executor.invoke(
+                replace(WRITER, occurrence="1:1", approval_id="approval-1"), "send_email", original
+            )
         assert not workspace.exists()
-        result = await executor.invoke(WRITER, "send_email", effective)
+        result = await executor.invoke(
+            replace(WRITER, occurrence="1:1", approval_id="approval-1"), "send_email", effective
+        )
         assert json.loads((workspace / result.path).read_text(encoding="utf-8")) == effective
 
     asyncio.run(run())

@@ -93,6 +93,8 @@ def apply_decisions(
             if reject:
                 item.status = SubtaskStatus.SKIPPED
                 item.continuation = None
+                if item.report_hash or "tool:write_file" in sub.inputs:
+                    item.error = "required_report_skipped"
                 item.report_hash = None
                 item.warnings.append("Human rejected the email. Email was not sent.")
             else:
@@ -116,11 +118,11 @@ def apply_decisions(
             text = cast(str, record.payload) if modify else item.result.output
             try:
                 if modify and sub.specialist == "writer":
-                    with workspace.attempt(key, item.attempt):
+                    with workspace.attempt(key, item.attempt, human=True):
                         workspace.write("report.md", text, workspace.check)
                         item.report_hash = workspace.report_receipt
                 if item.report_hash:
-                    workspace.publish(key, item.attempt, item.report_hash)
+                    workspace.publish(key, item.attempt, item.report_hash, human=modify)
                 elif sub.specialist == "writer" and not any(
                     key in s.depends_on for s in plan.subtasks
                 ):

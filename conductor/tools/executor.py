@@ -6,6 +6,7 @@ from collections import defaultdict, deque
 from collections.abc import Callable, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
+from datetime import datetime
 
 from pydantic import BaseModel, JsonValue, ValidationError
 
@@ -68,7 +69,25 @@ class ToolExecutor:
         self._windows: dict[tuple[str, str], deque[float]] = defaultdict(deque)
         self._attempts: dict[tuple[str, str, int], int] = defaultdict(int)
         self._faults_used: set[tuple[str, str, str]] = set()
+        self._published: set[str] = set()
         self._sequence: dict[str, int] = defaultdict(int)
+
+    def restore(self, events: Sequence[TraceEvent], now: datetime) -> None:
+        for event in events:
+            approval = event.meta.get("approval_id")
+            if event.name == "send_email" and event.status == "ok" and isinstance(approval, str):
+                self._published.add(approval)
+            if event.meta.get("charged"):
+                sub = event.meta["subtask_id"]
+                attempt = event.meta["attempt"]
+                if isinstance(sub, str) and isinstance(attempt, int):
+                    self._attempts[(event.task_id, sub, attempt)] += 1
+                age = max(0.0, (now - event.ts).total_seconds())
+                if age < 60:
+                    self._windows[event.task_id, event.name].append(self._time() - age)
+            mode = event.meta.get("fault_mode")
+            if isinstance(mode, str):
+                self._faults_used.add((event.task_id, event.name, mode))
 
     def _charge(self, context: Invocation, entry: Registration) -> None:
         attempt = (context.task_id, context.subtask_id, context.attempt)
@@ -118,6 +137,7 @@ class ToolExecutor:
         output: JsonValue = None
         approval_id = None
         error: ToolError | None = None
+        charged = False
         try:
             if not within_loop_budget:
                 raise ToolFailure(
@@ -150,7 +170,9 @@ class ToolExecutor:
                 approval_id = approved_call(self._approvals, key, metadata.input_schema)
                 if approval_id is None:
                     raise ApprovalRequired(key, validated.model_dump(mode="json"))
-            self._charge(context, entry)
+            if approval_id not in self._published:
+                self._charge(context, entry)
+                charged = True
             deadline = started + metadata.timeout_s
 
             def check_deadline() -> None:
@@ -196,9 +218,19 @@ class ToolExecutor:
             meta: dict[str, JsonValue] = {
                 "subtask_id": context.subtask_id,
                 "attempt": context.attempt,
+                "charged": charged,
             }
             fault = context.fault or self._fault
-            if error and error.error == "injected_error" and fault and fault.tool == name:
+            if (
+                error
+                and fault
+                and fault.tool == name
+                and (
+                    error.error == "injected_error"
+                    or error.error == "timeout"
+                    and fault.mode == "timeout_once"
+                )
+            ):
                 meta["fault_mode"] = fault.mode
             if approval_id is not None:
                 meta["approval_id"] = approval_id

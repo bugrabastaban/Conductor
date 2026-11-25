@@ -122,7 +122,10 @@ async def run_graph(
         ]
         claimed = ready[: config.max_parallel]
         error = None
-        if any(item.status == SubtaskStatus.FAILED for item in outcomes.values()):
+        if any(
+            item.status == SubtaskStatus.FAILED or item.error == "required_report_skipped"
+            for item in outcomes.values()
+        ):
             error = next((item.error for item in outcomes.values() if item.error), "subtask_failed")
             claimed = []
         elif not claimed and len(outcomes) < len(state["plan"].subtasks):
@@ -215,6 +218,7 @@ async def run_graph(
                     outcome.status = SubtaskStatus.IN_REVIEW
                 elif (
                     outcome.status == SubtaskStatus.FAILED
+                    and outcome.error in (None, "subtask_blocked")
                     and outcome.failures <= config.max_subtask_retries
                 ):
                     outcome.status = SubtaskStatus.PENDING
@@ -377,7 +381,7 @@ async def run_graph(
             * config.max_subtasks
             * (1 + config.max_review_cycles + config.max_subtask_retries),
         }
-        initial: State | Command | None = {"task_id": task_id, "goal": goal}
+        initial: State | Command[Any] | None = {"task_id": task_id, "goal": goal}
         if resume:
             snapshot = await graph.aget_state(graph_config)
             if not snapshot.next:

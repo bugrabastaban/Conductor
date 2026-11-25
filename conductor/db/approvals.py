@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from conductor.agents.plan_validation import validate_plan
 from conductor.db.models import ApprovalRow, TaskRow, TraceEventRow
 from conductor.db.tasks import Tasks
+from conductor.graph.state import State
 from conductor.schemas import (
     Approval,
     ApprovalContext,
@@ -145,6 +146,37 @@ class Approvals:
         self._event(session, row, "approval_requested")
         if notify:
             self._event(session, row, "approval_resolved")
+
+    def materialize(self, state: State, elapsed: float, *, waiting: bool) -> None:
+        key = state["task_id"]
+        with self.tasks.sessions.begin() as session:
+            row = session.get(TaskRow, key)
+            assert row is not None
+            for raw in state["intents"]:
+                intent = Intent.model_validate(raw)
+                context = ApprovalContext(
+                    goal=state["goal"],
+                    plan=state.get("plan"),
+                    completed_subtasks=[
+                        {"id": k, "result": o.result.model_dump(mode="json")}
+                        for k, o in state.get("outcomes", {}).items()
+                        if o.status == "done"
+                    ],
+                    step={
+                        "subtask_id": intent.subtask_id,
+                        "occurrence": intent.occurrence,
+                        "trigger": intent.trigger,
+                    },
+                )
+                self.create(session, intent, context)
+            if waiting:
+                pending = session.scalar(
+                    select(ApprovalRow.id)
+                    .where(ApprovalRow.task_id == key, ApprovalRow.status == "pending")
+                    .limit(1)
+                )
+                row.duration_ms = elapsed
+                row.status = "awaiting_approval" if pending else "queued"
 
     def resolve(self, key: str, body: Resolution) -> Approval:
         with self.tasks.sessions.begin() as session:

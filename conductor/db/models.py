@@ -72,3 +72,14 @@ class ApprovalRow(Base):
     note: Mapped[str | None]
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ActiveSegmentRow(Base):
+    """Wall-clock anchor for a claimed segment that ends abruptly."""
+
+    __tablename__ = "task_active_segments"
+    task_id: Mapped[str] = mapped_column(
+        ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True
+    )
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    prior_ms: Mapped[float]

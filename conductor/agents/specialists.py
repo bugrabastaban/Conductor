@@ -17,7 +17,7 @@ from conductor.llm.live import LiveCalls
 from conductor.schemas import NonEmptyText, Schema, SubtaskStatus, TraceEvent, TraceStatus
 from conductor.tools.approval import ApprovalRequired
 from conductor.tools.executor import Invocation, ToolExecutor
-from conductor.tools.schemas import WriteFileOutput
+from conductor.tools.schemas import ToolError, WriteFileOutput
 
 
 class RequestTool(Schema):
@@ -152,7 +152,7 @@ class SpecialistLoop:
         final = SpecialistResult(output="", sources=[], tool_calls_used=0, notes="")
         status = SubtaskStatus.FAILED
         error = None
-        continuation = None
+        continuation: dict[str, JsonValue] | None = None
         resumed = job.continuation
         if resumed is not None:
             saved = resumed.continuation
@@ -168,6 +168,18 @@ class SpecialistLoop:
             result = await self.executor.invoke(
                 authorized, "send_email", saved["effective"], observe=observe
             )
+            if isinstance(result, ToolError):
+                return Outcome(
+                    status=SubtaskStatus.FAILED,
+                    result=SpecialistResult(
+                        output="", sources=[], notes="Approved call failed.", tool_calls_used=count
+                    ),
+                    attempt=job.attempt,
+                    failures=job.failures + 1,
+                    review_cycles=job.review_cycles,
+                    error=result.error,
+                    evidence=evidence,
+                )
             messages.append(
                 Message(
                     role="user",
@@ -270,7 +282,7 @@ class SpecialistLoop:
             warnings.append("Email invocation rejected before approval: invalid arguments.")
         elif email_invocation == "refused":
             warnings.append("Email invocation failed; no successful delivery was recorded.")
-        elif email_invocation is None and "tool:send_email" in sub.inputs:
+        elif not gated and email_invocation is None and "tool:send_email" in sub.inputs:
             warnings.append("Email was declared but not attempted.")
         final.tool_calls_used = count
         return Outcome(

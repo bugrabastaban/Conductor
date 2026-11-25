@@ -153,6 +153,15 @@ def test_cli_runs_through_api_and_persists_verified_report(tmp_path, monkeypatch
                         await asyncio.gather(*workers)
 
                 client.portal.call(drain)
+                pending = client.get("/approvals?status=pending").json()
+                if pending:
+                    assert (
+                        client.post(
+                            "/approvals/" + pending[0]["id"], json={"decision": "approve"}
+                        ).status_code
+                        == 200
+                    )
+                    client.portal.call(drain)
                 return client.get(*args, **kwargs)
 
         monkeypatch.setattr(cli.httpx, "Client", lambda **_: nullcontext(OfflineClient()))
@@ -171,10 +180,13 @@ def test_cli_runs_through_api_and_persists_verified_report(tmp_path, monkeypatch
             assert [(e.name, e.status) for e in events] == [
                 ("write_file", "ok"),
                 ("send_email", "escalated"),
+                ("sensitive_tool", "escalated"),
+                ("sensitive_tool", "ok"),
+                ("send_email", "ok"),
             ]
-            assert not session.scalars(select(ApprovalRow)).all()
+            assert session.scalars(select(ApprovalRow)).one().decision == "approve"
             assert "team@example.com" not in str([e.input for e in events])
-        assert not list(tmp_path.rglob("outbox"))
+        assert len(list((tmp_path / "workspace" / "outbox").glob("*.json"))) == 1
 
 
 def test_cli_backend_unavailable_never_starts_service(monkeypatch, capsys):

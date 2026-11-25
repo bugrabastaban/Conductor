@@ -20,8 +20,8 @@ class TaskWorkspace(Workspace):
         self._draft: ContextVar[str | None] = ContextVar("writer_draft", default=None)
 
     @contextmanager
-    def attempt(self, subtask: str, number: int) -> Iterator[None]:
-        token = self._draft.set(f"drafts/{subtask}-{number}.md")
+    def attempt(self, subtask: str, number: int, *, human: bool = False) -> Iterator[None]:
+        token = self._draft.set(f"drafts/{subtask}-{number}{'-human' if human else ''}.md")
         receipt = self._receipt.set(None)
         try:
             yield
@@ -51,14 +51,18 @@ class TaskWorkspace(Workspace):
                     raise
         return super().read(path, check_deadline)
 
-    def candidate(self, subtask: str, number: int, expected: str) -> str:
-        data = super().read(f"drafts/{subtask}-{number}.md", self.check)
+    def _write_outbox(self, name: str, content: str, check_deadline: Callable[[], None]) -> str:
+        self.check()
+        return Workspace(self.root.parent)._write_outbox(name, content, check_deadline)
+
+    def candidate(self, subtask: str, number: int, expected: str, *, human: bool = False) -> str:
+        data = super().read(f"drafts/{subtask}-{number}{'-human' if human else ''}.md", self.check)
         if not data.strip() or sha256(data.encode()).hexdigest() != expected:
             raise ToolFailure("report_unverified", "Report draft differs from its write receipt.")
         return data
 
-    def publish(self, subtask: str, number: int, expected: str) -> None:
-        content = self.candidate(subtask, number, expected)
+    def publish(self, subtask: str, number: int, expected: str, *, human: bool = False) -> None:
+        content = self.candidate(subtask, number, expected, human=human)
         super().write("report.md", content, self.check)
         if super().read("report.md", self.check) != content:
             raise ToolFailure(

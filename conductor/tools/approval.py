@@ -48,7 +48,7 @@ def arguments_hash(arguments: BaseModel) -> str:
 def approved_call(
     source: ApprovalSource | None, key: ApprovalKey, input_schema: type[BaseModel]
 ) -> str | None:
-    if source is None:
+    if source is None or not key.approval_id or not key.occurrence:
         return None
     for record in source.for_subtask(key.task_id, key.subtask_id):
         if (
@@ -64,9 +64,8 @@ def approved_call(
         proposal = record.proposed_action
         if not isinstance(proposal, dict) or proposal.get("tool") != key.tool:
             continue
-        if key.occurrence is not None or "occurrence" in proposal:
-            if record.id != key.approval_id or proposal.get("occurrence") != key.occurrence:
-                continue
+        if record.id != key.approval_id or proposal.get("occurrence") != key.occurrence:
+            continue
         try:
             proposed = input_schema.model_validate(proposal.get("arguments"))
             authorized = (

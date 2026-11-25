@@ -6,7 +6,11 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.responses import JSONResponse
+from starlette.responses import Response
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
@@ -34,6 +38,7 @@ def create_app(
     workspace: Path = Path("workspace"),
     clock: Clock | None = None,
     ids: IdGenerator | None = None,
+    checkpoint_saver: BaseCheckpointSaver[Any] | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -44,7 +49,7 @@ def create_app(
             async with AsyncExitStack() as stack:
                 saver: BaseCheckpointSaver[Any]
                 if url.get_backend_name() == "sqlite":
-                    saver = InMemorySaver(serde=checkpoint_serializer())
+                    saver = checkpoint_saver or InMemorySaver(serde=checkpoint_serializer())
                 else:
                     pg = await stack.enter_async_context(
                         AsyncPostgresSaver.from_conn_string(
@@ -76,6 +81,7 @@ def create_app(
                     workspace,
                 )
                 application.state.task_service = service
+                await service.reconcile()
                 service.start()
                 try:
                     yield
@@ -87,6 +93,12 @@ def create_app(
     application = FastAPI(title="Conductor", lifespan=lifespan)
     application.include_router(router)
     application.include_router(approval_router)
+
+    @application.exception_handler(RequestValidationError)
+    async def safe_validation_error(request: Request, error: RequestValidationError) -> Response:
+        if request.method == "POST" and request.url.path.startswith("/approvals/"):
+            return JSONResponse(status_code=422, content={"detail": "invalid_payload"})
+        return await request_validation_exception_handler(request, error)
 
     @application.get("/health")
     async def health() -> dict[str, Literal["ok"]]:

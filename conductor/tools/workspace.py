@@ -270,11 +270,23 @@ class Workspace:
         parts = _components(name)
         if len(parts) != 1:
             raise ValueError("Expected a single outbox filename")
-        self._write(["outbox", *parts], content, check_deadline)
+        try:
+            self._write(["outbox", *parts], content, check_deadline, exclusive=True)
+        except FileExistsError:
+            if self.read(f"outbox/{parts[0]}", check_deadline) != content:
+                raise ToolFailure(
+                    "outbox_conflict",
+                    "Existing simulated artifact differs from the approved content.",
+                ) from None
         return f"outbox/{parts[0]}"
 
     def _write(
-        self, components: list[str], content: str, check_deadline: Callable[[], None]
+        self,
+        components: list[str],
+        content: str,
+        check_deadline: Callable[[], None],
+        *,
+        exclusive: bool = False,
     ) -> int:
         try:
             data = content.encode("utf-8")
@@ -305,17 +317,34 @@ class Workspace:
                 try:
                     with os.fdopen(fd, "wb") as stream:
                         stream.write(data)
+                        if exclusive:
+                            stream.flush()
+                            os.fsync(stream.fileno())
                     self._check_overwrite(parent, leaf)
                     check_deadline()
                     _verify_parent(self.root, parts, parent)
                     destination: str | Path = parent / leaf if isinstance(parent, Path) else leaf
-                    os.replace(source, destination, src_dir_fd=directory, dst_dir_fd=directory)
+                    if exclusive and isinstance(parent, int):
+                        # Linux renameat2 publishes atomically without replacing any existing entry.
+                        rename = ctypes.CDLL(None, use_errno=True).renameat2
+                        if rename(parent, os.fsencode(source), parent, os.fsencode(destination), 1):
+                            err = ctypes.get_errno()
+                            raise OSError(err, os.strerror(err))
+                        os.fsync(parent)
+                    elif exclusive:
+                        os.rename(source, destination)  # Windows refuses an existing destination.
+                    else:
+                        os.replace(source, destination, src_dir_fd=directory, dst_dir_fd=directory)
                 finally:
                     try:
                         os.unlink(source, dir_fd=directory)
                     except FileNotFoundError:
                         pass
             return len(data)
+        except FileExistsError:
+            if exclusive:
+                raise
+            raise ToolFailure("workspace_io", "Destination already exists.") from None
         except OSError as error:
             raise _file_failure(error) from None
 
