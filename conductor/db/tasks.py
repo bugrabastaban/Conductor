@@ -3,7 +3,7 @@
 from datetime import UTC
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from conductor.db.models import TaskRow, TraceEventRow
@@ -129,3 +129,24 @@ class Tasks:
     def record(self, event: TraceEvent) -> None:
         with self.sessions.begin() as session:
             session.add(TraceEventRow(**{**event.model_dump(), "prompt_version": "v1"}))
+
+    def record_terminal_error(self, key: str, diagnostic: dict[str, str | int | None]) -> None:
+        # The graph has drained its workers before the single task owner appends this event.
+        with self.sessions.begin() as session:
+            last = session.scalar(
+                select(func.max(TraceEventRow.seq)).where(TraceEventRow.task_id == key)
+            )
+            session.add(
+                TraceEventRow(
+                    id=self.ids.new_id(),
+                    task_id=key,
+                    seq=(last or 0) + 1,
+                    ts=self.clock.now(),
+                    type="error",
+                    name="provider_retry_exhausted",
+                    status="error",
+                    input=None,
+                    output=None,
+                    meta=diagnostic,
+                )
+            )

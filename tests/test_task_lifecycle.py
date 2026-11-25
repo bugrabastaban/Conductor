@@ -11,6 +11,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy import select, update
 from sqlalchemy.orm import sessionmaker
 from test_graph import EMAIL, GOAL, REPORT, accepted, draft, finish, sub, tool, write
+from test_llm import Clock as RetryClock
 
 from conductor import cli
 from conductor.api.main import create_app
@@ -19,10 +20,81 @@ from conductor.db.models import ApprovalRow, TaskRow, TraceEventRow
 from conductor.db.session import create_tables, make_engine
 from conductor.db.tasks import Tasks
 from conductor.graph.service import TaskService
-from conductor.llm.base import FakeLLM
+from conductor.llm.base import FakeLLM, ProviderError
 from conductor.llm.live import LiveCalls
 from conductor.runtime import FixedClock, FixedIdGenerator
 from conductor.schemas import TaskCreate
+
+
+@pytest.mark.parametrize(
+    "status,broken_sink", [(429, None), (503, None), (503, "trace"), (429, "log")]
+)
+def test_planner_exhaustion_persists_safe_terminal_diagnostic(
+    tmp_path, caplog, monkeypatch, status, broken_sink
+):
+    import logging
+
+    cfg = config(tmp_path)
+    engine = make_engine(f"sqlite:///{(tmp_path / 'db').as_posix()}")
+    create_tables(engine)
+    tasks = Tasks(
+        sessionmaker(engine),
+        FixedClock(datetime(2026, 1, 1, tzinfo=UTC)),
+        FixedIdGenerator(["task", "event"]),
+    )
+    sentinel = "secret-sentinel@example.test"
+    error = ProviderError(status, sentinel)
+    error.args = (sentinel,)
+    fake = FakeLLM([error] * 4)
+    clock = RetryClock()
+    saver = InMemorySaver()
+    runner = TaskService(
+        tasks,
+        cfg,
+        clock.layer(cfg.cache_dir, rpm={"gemini": 10}),
+        lambda: fake,
+        saver,
+        tmp_path / "workspace",
+        lambda: clock.now,
+    )
+    tasks.create(TaskCreate(goal="Investigate " + sentinel))
+    task = tasks.claim()
+
+    def broken(*args, **kwargs):
+        raise RuntimeError(sentinel)
+
+    if broken_sink == "trace":
+        monkeypatch.setattr(tasks, "record_terminal_error", broken)
+    if broken_sink == "log":
+        monkeypatch.setattr(logging.getLogger("conductor.graph.service"), "error", broken)
+    asyncio.run(runner.run(task))
+    result = tasks.get(task.id)
+    assert (result.status, result.error, result.plan) == ("failed", "execution_failed", None)
+    assert result.totals.tokens_in == result.totals.tokens_out == result.totals.cost_usd == 0
+    assert len(fake.requests) == 4 and clock.sleeps == [1.25, 2.25, 4.25]
+    diagnostic = dict(
+        stage="plan",
+        provider="gemini",
+        model=cfg.llm_model,
+        reason="attempt_limit",
+        attempts_made=4,
+        last_http_status=status,
+    )
+    records = [r for r in caplog.records if r.name == "conductor.graph.service"]
+    assert [r.diagnostic for r in records] == ([] if broken_sink == "log" else [diagnostic])
+    assert sentinel not in caplog.text
+    with tasks.sessions() as session:
+        events = session.scalars(select(TraceEventRow)).all()
+        assert [(e.task_id, e.type, e.name, e.meta) for e in events] == (
+            []
+            if broken_sink == "trace"
+            else [(task.id, "error", "provider_retry_exhausted", diagnostic)]
+        )
+    checkpoint = saver.get_tuple({"configurable": {"thread_id": task.id}})
+    assert [value for _, channel, value in checkpoint.pending_writes if channel == "__error__"] == [
+        f"RetryExhausted('attempt_limit', 4, {status})"
+    ]
+    engine.dispose()
 
 
 def config(path, **kwargs):

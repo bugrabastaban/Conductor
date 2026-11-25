@@ -1,8 +1,10 @@
 """Own the persistent queue and all graph workers for one API lifespan."""
 
 import asyncio
+import logging
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +18,7 @@ from conductor.graph.report import TaskWorkspace
 from conductor.graph.state import State
 from conductor.graph.workflow import run_graph, usage_summary
 from conductor.llm.base import LLMProvider
-from conductor.llm.live import LiveCalls, ReplayMiss
+from conductor.llm.live import LiveCalls, ReplayMiss, RetryExhausted
 from conductor.schemas import Task, TaskCreate
 from conductor.tools.builtins import make_tool_executor
 
@@ -87,6 +89,7 @@ class TaskService:
             self.tasks.progress(task.id, state, (self.time() - started) * 1000)
 
         state: State
+        retry_error: RetryExhausted | None = None
         try:
             root = TaskWorkspace(self.workspace / task.id, check)
             executor = make_tool_executor(
@@ -124,6 +127,9 @@ class TaskService:
             state = {"error": "timeout"}
         except ReplayMiss:
             state = {"error": "replay_cache_miss"}
+        except RetryExhausted as error:
+            retry_error = error
+            state = {"error": "execution_failed"}
         except asyncio.CancelledError:
             # Recovery owns persisted planning/running rows after a service shutdown.
             raise
@@ -139,3 +145,25 @@ class TaskService:
             warnings.append("Execution stopped early; usage includes only observed responses.")
             state = {**latest, **usage_summary(usages, warnings), **state}
         self.tasks.progress(task.id, state, (self.time() - started) * 1000, final=True)
+        if retry_error is not None:
+            model = self.settings.llm_model
+            diagnostic: dict[str, str | int | None] = {
+                "stage": "execution" if "plan" in latest else "plan",
+                "provider": self.settings.llm_provider,
+                "model": model
+                if model in ("gemini-3.5-flash-lite", "openai/gpt-oss-120b")
+                else "custom",
+                "reason": retry_error.reason,
+                "attempts_made": retry_error.attempts_made,
+                "last_http_status": retry_error.last_http_status,
+            }
+            # Either diagnostic sink can fail independently after the terminal commit.
+            with suppress(Exception):
+                logging.getLogger(__name__).error(
+                    "provider_retry_exhausted task_id=%s %s",
+                    task.id,
+                    diagnostic,
+                    extra={"task_id": task.id, "diagnostic": diagnostic},
+                )
+            with suppress(Exception):
+                self.tasks.record_terminal_error(task.id, diagnostic)

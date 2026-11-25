@@ -24,7 +24,17 @@ class ReplayMiss(LookupError):
 
 
 class RetryExhausted(RuntimeError):
-    pass
+    def __init__(
+        self,
+        reason: Literal["attempt_limit", "wait_budget"],
+        attempts_made: int,
+        last_http_status: int | None,
+    ) -> None:
+        self.reason = reason
+        self.attempts_made = attempts_made
+        self.last_http_status = last_http_status
+        # LangGraph stores repr(exception) in the pending error write.
+        super().__init__(reason, attempts_made, last_http_status)
 
 
 Result = TypeVar("Result", bound=CallResult)
@@ -103,17 +113,21 @@ class LiveCalls:
                 seconds = 0
         return max(float(1 << min(attempt, 6)) + self.jitter(), seconds)
 
-    async def _wait(self, delay: float, remaining: float) -> float:
+    async def _wait(
+        self, delay: float, remaining: float, attempts: int, last_status: int | None
+    ) -> float:
         if delay > remaining:
-            raise RetryExhausted("Provider wait budget exceeded")
+            raise RetryExhausted("wait_budget", attempts, last_status) from None
         started = self.clock()
         await self.sleep(delay)
         spent = max(delay, self.clock() - started)
         if spent > remaining:
-            raise RetryExhausted("Provider wait budget exceeded")
+            raise RetryExhausted("wait_budget", attempts, last_status) from None
         return remaining - spent
 
-    async def _acquire(self, provider: str, remaining: float) -> float:
+    async def _acquire(
+        self, provider: str, remaining: float, attempts: int, last_status: int | None
+    ) -> float:
         if provider not in self.rpm:
             raise ValueError("No RPM limit configured for provider")
         history = self._attempts.setdefault(provider, deque())
@@ -125,7 +139,7 @@ class LiveCalls:
                 # Atomic between awaits on the shared event loop.
                 history.append(now)
                 return remaining
-            remaining = await self._wait(history[0] + 60 - now, remaining)
+            remaining = await self._wait(history[0] + 60 - now, remaining, attempts, last_status)
 
     async def generate(
         self, provider: str, request: LLMRequest, factory: Callable[[], LLMProvider]
@@ -167,8 +181,9 @@ class LiveCalls:
             return hit.model_copy(update={"cached": True})
 
         remaining = self.max_wait
+        last_status = None
         for attempt in range(self.max_attempts):
-            remaining = await self._acquire(provider, remaining)
+            remaining = await self._acquire(provider, remaining, attempt, last_status)
             start = self.clock()
             try:
                 response = await invoke()
@@ -177,9 +192,12 @@ class LiveCalls:
             except ProviderError as exc:
                 if exc.status != 429 and not 500 <= exc.status < 600:
                     raise
+                last_status = int(exc.status)
                 if attempt + 1 >= self.max_attempts:
-                    raise RetryExhausted("Provider attempt limit reached") from exc
-                remaining = await self._wait(self._retry_delay(exc, attempt), remaining)
+                    raise RetryExhausted("attempt_limit", attempt + 1, last_status) from None
+                remaining = await self._wait(
+                    self._retry_delay(exc, attempt), remaining, attempt + 1, last_status
+                )
                 continue
             result = response.model_copy(
                 update={"latency_ms": round((self.clock() - start) * 1000), "cached": False}

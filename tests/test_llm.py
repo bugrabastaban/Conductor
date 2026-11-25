@@ -157,9 +157,22 @@ def test_retry_and_rolling_limit_every_attempt(tmp_path):
 def test_failure_limits(tmp_path, errors, limits, expected, sleeps):
     clock = Clock()
     fake = FakeLLM(errors)
-    with pytest.raises(expected):
+    with pytest.raises(expected) as caught:
         asyncio.run(clock.layer(tmp_path, **limits).generate("p", req(), lambda: fake))
     assert clock.sleeps == sleeps and not list(tmp_path.iterdir())
+    if expected is RetryExhausted:
+        reason = "attempt_limit" if "max_attempts" in limits else "wait_budget"
+        assert caught.value.args == (reason, len(fake.requests), errors[-1].status)
+
+
+def test_rate_wait_before_first_attempt_has_no_http_status(tmp_path):
+    layer = Clock().layer(tmp_path, rpm={"p": 1}, max_wait=0)
+    fake = FakeLLM([LLMResponse(text="ok")])
+    asyncio.run(layer.generate("p", req(), lambda: fake))
+    with pytest.raises(RetryExhausted) as caught:
+        asyncio.run(layer.generate("p", req(run_index=1), lambda: fake))
+    assert caught.value.args == ("wait_budget", 0, None)
+    assert len(fake.requests) == 1
 
 
 def test_http_date_and_missing_usage(tmp_path):
