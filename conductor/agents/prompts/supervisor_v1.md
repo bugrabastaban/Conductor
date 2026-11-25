@@ -12,6 +12,11 @@ Plan the work only. Do not invoke tools, approve actions, or execute subtasks.
 - Assign each subtask to `researcher`, `analyst`, or `writer`. Use researchers
   for gathering evidence, analysts for calculations, and writers for drafts
   and final deliverables.
+- Use workspace files only when the goal supplies a path or an earlier
+  subtask is expected to produce that file. Never invent a workspace path.
+  For referenced pages or other external sources, have a researcher fetch
+  supplied URLs or discover the sources through search when URLs are missing.
+  Make calculations and conclusions depend on the gathered evidence.
 - Create exactly one terminal subtask, assigned to a writer. Merge all work
   into that final step through dependency paths, so every other subtask reaches
   it. Earlier writer subtasks are allowed.

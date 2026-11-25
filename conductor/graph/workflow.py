@@ -15,7 +15,7 @@ from conductor.agents.supervisor import InvalidPlan, Supervisor
 from conductor.config.settings import Settings
 from conductor.graph.state import Job, Outcome, State, Usage
 from conductor.llm.base import StructuredOutputError
-from conductor.schemas import SubtaskStatus
+from conductor.schemas import Specialist, SubtaskStatus
 from conductor.tools.schemas import ToolFailure
 
 
@@ -159,6 +159,7 @@ async def run_graph(
                         dependency_evidence=deps,
                         candidate=prior if reviewing else None,
                         gated=prior.gated if prior else False,
+                        email_invocation=prior.email_invocation if prior else None,
                     ),
                 )
             )
@@ -206,7 +207,6 @@ async def run_graph(
             evidence: dict[str, object] = {
                 "expected_output": job.subtask.expected_output,
                 "assignment": job.subtask.description,
-                "goal": job.goal,
                 "candidate": candidate.result.model_dump(),
                 "report": report,
                 "observations": job.prior_evidence,
@@ -215,7 +215,19 @@ async def run_graph(
                 "delivery_warnings": candidate.warnings,
             }
             try:
-                result = await assess(config, loop.calls, loop.factory, evidence, meter.observe)
+                result = await assess(
+                    config,
+                    loop.calls,
+                    loop.factory,
+                    evidence,
+                    meter.observe,
+                    email_delivery_deferred=(
+                        job.subtask.specialist == Specialist.WRITER
+                        and report is not None
+                        and "tool:send_email" in job.subtask.inputs
+                        and candidate.email_invocation != "executed"
+                    ),
+                )
             except TimeoutError as error:
                 loop.check()
                 raise RuntimeError("Reviewer provider timed out") from error

@@ -61,6 +61,10 @@ def finish(text="Finished", email_only=False):
     )
 
 
+def blocked(prerequisite="Usable source data", reason="Unable to produce the requested output."):
+    return response({"decision": {"missing_prerequisite": prerequisite, "reason": reason}})
+
+
 def write(content=REPORT):
     return tool("write_file", path="report.md", content=content)
 

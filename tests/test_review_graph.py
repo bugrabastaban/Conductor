@@ -2,7 +2,7 @@ import asyncio
 import json
 
 import pytest
-from test_graph import EMAIL, Harness, accepted, draft, finish, response, sub, tool, write
+from test_graph import EMAIL, Harness, accepted, blocked, draft, finish, response, sub, tool, write
 from test_reviewer import assessment
 
 from conductor.graph.report import TaskWorkspace
@@ -185,3 +185,121 @@ def test_review_precedes_dependency_dispatch(tmp_path):
     assert not state["error"]
     writer = json.loads(h.fake.requests[-1].messages[1].content.split("\n", 1)[1])
     assert writer["dependencies"]["s1"]["output"] == "revised"
+
+
+def test_missing_sources_are_blocked_and_never_unlock_dependents(tmp_path):
+    research = sub(1, "analyst", tools=["read_file"])
+    research["expected_output"] = "Documented source prices for each product."
+    h = Harness(
+        tmp_path,
+        [
+            draft(research, sub(2, "analyst", [1], ["calculator"]), sub(3, deps=[1, 2])),
+            tool("read_file", path="knowledge/prices.md"),
+            tool("read_file", path="prices.md"),
+            blocked("Product pricing", "Unable to read either file; no pricing was available."),
+            tool("read_file", path="reference/prices.md"),
+            blocked("Product pricing", "The alternative file was also unavailable."),
+        ],
+    )
+    state = asyncio.run(h.run())
+    assert state["error"] == "subtask_blocked"
+    assert set(state["history"]) == {"s1:1:work", "s1:2:work"}
+    assert state["history"]["s1:1:work"].status == "pending"
+    outcome = state["outcomes"]["s1"]
+    assert outcome.status == "failed" and outcome.failures == outcome.attempt == 2
+    assert outcome.result.notes == "Product pricing"
+    assert outcome.result.output == "The alternative file was also unavailable."
+    assert state["totals"].tokens_in == 60
+    assert all(e.output["error"] == "file_not_found" for e in h.records.events_for("task"))
+    assert not h.reviewer.requests and not state.get("result")
+    assert not (tmp_path / "task" / "report.md").exists()
+
+
+def test_truthful_legacy_finish_without_calculation_fails_review(tmp_path):
+    analysis = sub(1, "analyst", tools=["calculator"])
+    analysis["expected_output"] = "A table with all annual costs."
+    h = Harness(
+        tmp_path,
+        [
+            draft(analysis, sub(2, deps=[1], tools=["send_email"])),
+            finish("Unable to calculate annual costs because no pricing was available."),
+        ],
+        reviews=[response(assessment("complete"))],
+        max_review_cycles=0,
+    )
+    state = asyncio.run(h.run())
+    assert state["error"] == "review_exhausted"
+    assert state["outcomes"]["s1"].review.score == 0.75
+    assert state["outcomes"]["s1"].review.verdict == "reject"
+    assert "s2" not in state["outcomes"] and not state.get("result")
+    reviewer_request = h.reviewer.requests[0]
+    assert "deferred email" not in reviewer_request.messages[0].content
+    review_input = json.loads(reviewer_request.messages[1].content.split("\n")[1])
+    assert review_input["expected_output"] == analysis["expected_output"]
+    assert "goal" not in review_input
+
+
+def test_blocked_writer_cannot_publish_a_successfully_written_draft(tmp_path):
+    h = Harness(
+        tmp_path,
+        [draft(sub(1)), write("Unable to make a recommendation."), blocked()],
+        max_subtask_retries=0,
+    )
+    state = asyncio.run(h.run())
+    assert state["error"] == "subtask_blocked"
+    assert state["outcomes"]["s1"].report_hash is None
+    assert not h.reviewer.requests and not state.get("result")
+    assert (tmp_path / "task" / "drafts" / "s1-1.md").is_file()
+    assert not (tmp_path / "task" / "report.md").exists()
+
+
+@pytest.mark.parametrize(
+    "failed_call,error",
+    [
+        (tool("read_file", path="missing.md"), "file_not_found"),
+        (tool("send_email", **EMAIL), "forbidden_tool"),
+    ],
+)
+def test_tool_error_can_recover_inside_an_attempt(tmp_path, failed_call, error):
+    h = Harness(
+        tmp_path,
+        [
+            draft(sub(1, "analyst"), sub(2, deps=[1])),
+            failed_call,
+            tool("calculator", expression="12*5"),
+            finish("Twelve units at five each cost sixty."),
+            write(),
+            finish(),
+        ],
+    )
+    state = asyncio.run(h.run())
+    assert state["error"] is None and state["result"]
+    outcome = state["outcomes"]["s1"]
+    assert outcome.status == "done" and outcome.failures == 0 and outcome.attempt == 1
+    first, second, *_ = h.records.events_for("task")
+    assert first.status == "error" and first.output["error"] == error
+    assert second.status == "ok"
+
+
+@pytest.mark.parametrize(
+    "calls,email_status,warning",
+    [
+        ([], [], "declared but not attempted"),
+        (
+            [response({"decision": {"name": "send_email", "arguments_json": "{bad"}})],
+            ["error"],
+            "rejected before approval: invalid arguments",
+        ),
+        ([tool("send_email", **EMAIL)], ["escalated"], "approval is required"),
+    ],
+)
+def test_email_warnings_follow_executor_observations(tmp_path, calls, email_status, warning):
+    h = Harness(tmp_path, [draft(sub(1, tools=["send_email"])), write(), *calls, finish()])
+    state = asyncio.run(h.run())
+    assert state["error"] is None
+    assert len(state["warnings"]) == 1 and warning in state["warnings"][0]
+    events = h.records.events_for("task")
+    assert [event.status for event in events if event.name == "send_email"] == email_status
+    prompt = h.reviewer.requests[0].messages[0].content
+    assert "subtask requests a report and email delivery" in prompt
+    assert not list(tmp_path.rglob("outbox"))

@@ -141,7 +141,7 @@ Reviews one subtask output against the subtask's `expected_output` and the evide
 | `format` | The output matches the expected format. |
 | `consistent` | No contradictions; numbers match calculator results. |
 
-`score = passed_criteria / 4`. Verdict `accept` if `score >= reviewer_pass_score` (0.75) **and** `grounded` passes; otherwise `reject` with actionable `feedback`. The reviewer uses a different model or at minimum a different prompt and temperature 0 from the specialist.
+`score = passed_criteria / 4`. Verdict `accept` if `score >= reviewer_pass_score` (0.75) and both `grounded` and `complete` pass. Otherwise, the verdict is `reject` with actionable `feedback`. The reviewer uses a different model or at minimum a different prompt and temperature 0 from the specialist.
 
 ---
 

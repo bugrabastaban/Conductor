@@ -1,6 +1,6 @@
 """Serializable graph channels. Only immutable per-attempt history entries accept concurrent writes."""
 
-from typing import Annotated, TypedDict
+from typing import Annotated, Literal, TypedDict
 
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from pydantic import BaseModel, Field, JsonValue
@@ -33,6 +33,9 @@ class SpecialistResult(BaseModel):
     notes: str
 
 
+EmailInvocation = Literal["invalid", "refused", "executed"]
+
+
 class Outcome(BaseModel):
     status: SubtaskStatus
     result: SpecialistResult
@@ -42,6 +45,7 @@ class Outcome(BaseModel):
     revision_excerpt: str | None = None
     error: str | None = None
     gated: bool = False
+    email_invocation: EmailInvocation | None = None
     evidence: list[dict[str, JsonValue]] = Field(default_factory=list)
     review_cycles: int = 0
     feedback: str | None = None
@@ -84,6 +88,7 @@ class Job(BaseModel):
     review_cycles: int = 0
     feedback: str | None = None
     gated: bool = False
+    email_invocation: EmailInvocation | None = None
     previous_output: str | None = None
     prior_evidence: list[dict[str, JsonValue]] = Field(default_factory=list)
     dependency_evidence: dict[str, list[dict[str, JsonValue]]] = Field(default_factory=dict)

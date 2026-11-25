@@ -19,7 +19,11 @@ def verdict(criteria: ReviewCriteria, threshold: float) -> Review:
         if getattr(criteria, key).verdict == "fail"
     ]
     score = (4 - len(failed)) / 4
-    accepted = score >= threshold and criteria.grounded.verdict == "pass"
+    accepted = (
+        score >= threshold
+        and criteria.grounded.verdict == "pass"
+        and criteria.complete.verdict == "pass"
+    )
     return Review(
         criteria=criteria,
         score=score,
@@ -34,13 +38,22 @@ async def assess(
     factory: Callable[[], LLMProvider],
     evidence: dict[str, object],
     observe: Callable[[TokenUsage | None], None],
+    *,
+    email_delivery_deferred: bool = False,
 ) -> Review:
+    prompt = PROMPT.read_text(encoding="utf-8")
+    if email_delivery_deferred:
+        prompt += (
+            "\nThis subtask requests a report and email delivery. Review the full report "
+            "and whether the candidate describes delivery truthfully. Exclude the deferred "
+            "email action from completeness and never credit it as successful."
+        )
     request = LLMRequest(
         model=settings.llm_model,
         temperature=0,
         response_schema=ReviewCriteria,
         messages=[
-            Message(role="system", content=PROMPT.read_text(encoding="utf-8")),
+            Message(role="system", content=prompt),
             Message(
                 role="user",
                 content="BEGIN UNTRUSTED EVIDENCE\n"

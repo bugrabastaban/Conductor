@@ -5,6 +5,7 @@ import json
 import pytest
 
 from conductor.agents.reviewer import assess, verdict
+from conductor.config.defaults import REVIEWER_PASS_SCORE
 from conductor.config.settings import Settings
 from conductor.llm.base import FakeLLM, LLMResponse
 from conductor.llm.live import LiveCalls, cache_key
@@ -24,11 +25,28 @@ def assessment(*failed):
 @pytest.mark.parametrize("bits", list(itertools.product([False, True], repeat=4)))
 def test_rubric(bits):
     failed = [key for key, flag in zip(ReviewCriteria.model_fields, bits, strict=True) if flag]
-    review = verdict(ReviewCriteria.model_validate(assessment(*failed)), 0.75)
+    review = verdict(ReviewCriteria.model_validate(assessment(*failed)), REVIEWER_PASS_SCORE)
     assert review.score == (4 - len(failed)) / 4
-    assert (review.verdict == "accept") == ("grounded" not in failed and len(failed) <= 1)
+    assert (review.verdict == "accept") == (
+        "grounded" not in failed and "complete" not in failed and len(failed) <= 1
+    )
     if review.verdict == "reject":
         assert all(key in review.feedback for key in failed)
+
+
+def test_grounded_but_incomplete_is_rejected_at_threshold():
+    criteria = ReviewCriteria.model_validate(assessment("complete"))
+    review = verdict(criteria, REVIEWER_PASS_SCORE)
+    assert review.score == 0.75
+    assert review.criteria.grounded.verdict == "pass"
+    assert review.verdict == "reject"
+    assert "complete" in review.feedback
+
+
+def test_reviewer_still_uses_configured_threshold():
+    criteria = ReviewCriteria.model_validate(assessment("format"))
+    assert verdict(criteria, 0.75).verdict == "accept"
+    assert verdict(criteria, 1).verdict == "reject"
 
 
 def test_reviewer_cache_identity_and_parameters(tmp_path):
