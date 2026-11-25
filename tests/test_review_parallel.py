@@ -1,13 +1,52 @@
 import asyncio
 import json
+import sys
+from contextlib import nullcontext
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
+import t05_fault_check as checker
 from t05_fault_check import GOAL, verify
 from test_graph import Harness, accepted, draft, finish, sub, tool, write
 from test_review_graph import rejected
 
 from conductor.llm.base import FakeLLM
+
+
+@pytest.mark.parametrize("status", ["failed", "completed"])
+def test_fault_checker_exits_cleanly_without_a_report(tmp_path, monkeypatch, status):
+    task_id = "706b209c-e6d2-4e55-bb23-56043394b405"
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "workspace").mkdir()
+    monkeypatch.setattr(sys, "argv", ["t05_fault_check.py", task_id])
+    monkeypatch.setattr(checker, "Settings", Mock())
+    monkeypatch.setattr(checker, "make_engine", Mock())
+    monkeypatch.setattr(
+        checker, "Connection", SimpleNamespace(connect=lambda *a, **kw: nullcontext(None))
+    )
+    session = Mock()
+    session.get.return_value = SimpleNamespace(
+        id=task_id, goal=GOAL, status=status, error="execution_failed"
+    )
+    monkeypatch.setattr(checker, "Session", lambda engine: nullcontext(session))
+    saver = Mock()
+    saver.return_value.get_tuple.return_value = SimpleNamespace(
+        checkpoint={"channel_values": {"task_id": task_id}}
+    )
+    monkeypatch.setattr(checker, "PostgresSaver", saver)
+    if status == "failed":
+        monkeypatch.setattr(
+            checker, "Workspace", lambda *a: pytest.fail("opened artifact for failed task")
+        )
+    with pytest.raises(SystemExit) as exit:
+        checker.main()
+    expected = (
+        "status=failed, error=execution_failed" if status == "failed" else "no published report.md"
+    )
+    assert expected in exit.value.code and task_id in exit.value.code
+    if status == "failed":
+        saver.assert_not_called()
 
 
 def test_parallel_independent_counters_and_dependency_evidence(tmp_path):

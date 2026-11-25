@@ -15,6 +15,7 @@ from conductor.config.settings import Settings
 from conductor.db.models import TaskRow, TraceEventRow
 from conductor.db.session import make_engine
 from conductor.graph.state import checkpoint_serializer
+from conductor.tools.schemas import ToolFailure
 from conductor.tools.workspace import Workspace
 
 GOAL = (
@@ -109,17 +110,49 @@ def main():
             ) as conn,
         ):
             task = session.get(TaskRow, task_id)
+            if task is None:
+                raise ValueError(f"{task_id}: missing task.")
+            if task.status != "completed":
+                error = (
+                    task.error
+                    if task.error
+                    in (
+                        "execution_failed",
+                        "timeout",
+                        "invalid_plan",
+                        "interrupted",
+                        "approval_required",
+                        "replay_cache_miss",
+                        "subtask_blocked",
+                        "review_failed",
+                        "review_exhausted",
+                        "report_unverified",
+                        "blocked_dependencies",
+                        "subtask_failed",
+                    )
+                    else "unspecified"
+                )
+                raise ValueError(
+                    f"{task_id}: expected completed task (status={task.status}, error={error})."
+                )
             checkpoint = PostgresSaver(conn, serde=checkpoint_serializer()).get_tuple(
                 {"configurable": {"thread_id": task_id}}
             )
-            if not task or not checkpoint:
-                raise ValueError("Missing task or checkpoint.")
+            if not checkpoint or checkpoint.checkpoint["channel_values"].get("task_id") != task_id:
+                raise ValueError(f"{task_id}: missing matching checkpoint.")
             events = session.scalars(
                 select(TraceEventRow)
                 .where(TraceEventRow.task_id == task_id)
                 .order_by(TraceEventRow.seq)
             ).all()
-            artifact = Workspace(Path("workspace")).read(f"{task_id}/report.md", lambda: None)
+            try:
+                artifact = Workspace(Path("workspace")).read(f"{task_id}/report.md", lambda: None)
+            except ToolFailure as failure:
+                if failure.result.error == "file_not_found":
+                    raise ValueError(
+                        f"{task_id}: completed task has no published report.md."
+                    ) from None
+                raise ValueError(f"{task_id}: cannot read the published report safely.") from None
             verify(task, checkpoint.checkpoint["channel_values"], events, artifact)
     except ValueError as error:
         raise SystemExit(str(error)) from None
