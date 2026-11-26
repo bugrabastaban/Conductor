@@ -2,7 +2,7 @@
 
 Use the local PostgreSQL database, one backend process, fixture tools, and the existing free-tier LLM credentials. Each run consumes provider quota. Start the backend in one PowerShell terminal at the repository root.
 
-Submit new tasks for acceptance. New tasks use Supervisor v2, Writer v3 with typed email proposals, and Reviewer v2. Eligible paused tasks retain their original prompt versions and argument contracts. Leave historical acceptance runs and their approvals in place.
+Submit new tasks for acceptance. New tasks use Supervisor v2, Writer v3 with typed email proposals, and Reviewer v3. Eligible paused tasks retain their original prompt versions and argument contracts. Leave historical acceptance runs and their approvals in place.
 
 ```powershell
 $env:TOOLS_MODE = 'fixture'
@@ -13,7 +13,7 @@ Remove-Item Env:FAULT_INJECTION -ErrorAction SilentlyContinue
 make run-backend
 ```
 
-In a second terminal at the same root, define these helpers. JSON bodies are UTF-8 files so Windows PowerShell passes their contents intact to curl.exe.
+In a second terminal at the same root, define these helpers. JSON bodies are UTF-8 files so Windows PowerShell passes their contents intact to curl.exe. The helper uses the local Python environment to classify the validated plan with the same code as the backend.
 
 ```powershell
 $base = 'http://127.0.0.1:8000'
@@ -77,30 +77,17 @@ function Find-EmailApproval($key) {
     $steps = @($task.plan.subtasks | Where-Object { $_.id -ceq $detail.subtask_id })
     if ($steps.Count -ne 1) { throw 'Approval does not identify a unique planned subtask' }
     $step = $steps[0]
-    $deps = @($step.depends_on)
-    $inputs = @($step.inputs | ForEach-Object { $_.Trim() })
-    if ($step.specialist -cne 'writer' -or $deps.Count -ne 1 -or
-        $inputs -cnotcontains 'tool:send_email' -or $inputs -cnotcontains $deps[0] -or
-        @($inputs | Where-Object { $_ -cnotin @($deps[0], 'tool:send_email', 'tool:read_file') }).Count -gt 0) {
-        throw 'Approval is outside the expected split delivery assignment'
-    }
-    $address = '(?<recipient>[\w.+-]+@[\w-]+(?:\.[\w-]+)+)'
-    $assignment = [regex]::Match($step.description, '\Aemail (?:the )?(?:(?!and\b|then\b|or\b)[\w-]+ )+to ' + $address + '\.?\z', 'IgnoreCase')
-    $confirmationPattern = '\A(?:email delivery confirmation|confirmation of (?:simulated )?email delivery|' +
-        'confirmation that the email(?: (?:containing|with) (?:(?!and\b|then\b|or\b)[\w-]+ )*[\w-]+)?' +
-        ' (?:has been|was) (?:sent|prepared|delivered)(?: to ' + $address + ')?|' +
-        'confirmation that the (?:(?!and\b|then\b|or\b)[\w-]+ )+email has been submitted for sending)\.?\z'
-    $confirmation = [regex]::Match($step.expected_output, $confirmationPattern, 'IgnoreCase')
-    $recipient = $assignment.Groups['recipient'].Value
-    $confirmedRecipient = $confirmation.Groups['recipient'].Value
+    $payload = @{plan=$task.plan;subtask_id=$step.id} | ConvertTo-Json -Depth 20 -Compress
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($payload))
+    $classification = $encoded | & .\.venv\Scripts\python.exe -B -m conductor.graph.requirements
+    if ($LASTEXITCODE -ne 0) { throw 'Approval is outside the expected split delivery assignment' }
+    $scope = ConvertFrom-Json -InputObject ($classification -join "`n")
     $proposal = $detail.proposed_action.arguments
-    if (-not $assignment.Success -or -not $confirmation.Success -or
-        ($confirmedRecipient -and $confirmedRecipient -cne $recipient) -or $proposal.to -cne $recipient -or
-        -not $proposal.subject -or -not $proposal.body) {
-        throw 'Delivery assignment or proposed arguments are ambiguous or inconsistent'
+    if ($proposal.to -cne $scope.recipient -or -not $proposal.subject -or -not $proposal.body) {
+        throw 'Proposed arguments are incomplete or disagree with the assignment'
     }
-    $upstream = @($task.plan.subtasks | Where-Object { $_.id -ceq $deps[0] })
-    $reportState = @($task.subtasks | Where-Object { $_.id -ceq $deps[0] -and $_.status -ceq 'done' })
+    $upstream = @($task.plan.subtasks | Where-Object { $_.id -ceq $scope.upstream_report_id })
+    $reportState = @($task.subtasks | Where-Object { $_.id -ceq $scope.upstream_report_id -and $_.status -ceq 'done' })
     $reportPath = "workspace/$key/report.md"
     if ($upstream.Count -ne 1 -or $upstream[0].specialist -cne 'writer' -or
         @($upstream[0].inputs | ForEach-Object { $_.Trim() }) -cnotcontains 'tool:write_file' -or
@@ -207,4 +194,16 @@ foreach ($phase in 'create','pause','resolve','crash-before-record','finish-befo
 }
 ```
 
-For the separate report and delivery scenario, use a distinct unused suffix for each crash boundary and append `--separate-delivery` to every invocation. The scenario denies the report Writer's out-of-scope call before approval, modifies the designated delivery's recipient before resume, and verifies the original report digest, exact multiline email arguments, and unchanged usage accounting after restart.
+For the separate report and delivery scenario, use a distinct unused suffix for each crash boundary and append `--separate-delivery` to every invocation. The scenario uses the qualified delivery confirmation from the fourth live run. It denies the report Writer's out-of-scope call before approval, modifies the designated delivery's recipient before resume, and verifies the exact multiline email arguments. Both finish phases check the original report digest, outbox file identity and modification time, one successful delivery record, and unchanged usage accounting.
+
+## Offline historical regressions
+
+`tests/fixtures/t06_live_failures.json` captures the relevant plans, decisions, and review responses from the four live failures. The fixtures use synthetic recipients and contain no live task IDs, approval IDs, or provider metadata. The tests recreate the dependency, tool, and review contexts locally. The fixture keeps the fourth run's original drafts and false rejections. A separate scripted review points out the unsupported support-speed comparison and a scripted revision corrects it before exercising approval and rejection.
+
+Run `make test` for the Python regressions. In Windows PowerShell 5.1, run the following to parse the guide and check proposal inspection with a mocked task and approval API. It uses the actual Python classifier and includes the exact fourth-run wording.
+
+```powershell
+& ([ScriptBlock]::Create((Get-Content -Raw -Encoding UTF8 tests/t06_scope_check.ps1)))
+```
+
+The offline runs verify the Reviewer request, verdict calculation, approval binding, and report and delivery behavior. They use scripted model responses. The live run is still needed to verify Gemini's interpretation of the revised review criteria and the quality of the report it produces.

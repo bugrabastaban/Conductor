@@ -29,7 +29,7 @@ async def phase(name, root, database, *, separate=False):
     occurrence = "2:1" if separate else "1:2"
     prior_email_events = ["error", "escalated"] if separate else ["escalated"]
     before = None
-    if name == "finish-before-record":
+    if name in ("finish", "finish-before-record"):
         # Inspect from a fresh process before startup reconciliation can schedule a worker.
         key = (root / "task-id").read_text()
         with connect(
@@ -49,21 +49,25 @@ async def phase(name, root, database, *, separate=False):
                 "occurrence": occurrence,
             }
             assert payload == (effective if separate else None)
-            assert conn.execute(
+            saved_events = conn.execute(
                 "SELECT status FROM trace_events WHERE task_id=%s AND type='tool_call' "
                 "AND name='send_email' ORDER BY seq",
                 (key,),
-            ).fetchall() == [(status,) for status in prior_email_events]
+            ).fetchall()
+            expected = prior_email_events + (["ok"] if name == "finish" else [])
+            assert saved_events == [(status,) for status in expected]
         (artifact,) = outbox.iterdir()
         assert artifact.name == sha256(approval_id.encode()).hexdigest() + ".json"
         assert json.loads(artifact.read_bytes()) == effective
         before = artifact.stat()
-        print("Before reconciliation: one authorized artifact, zero successful delivery records.")
+        print(
+            f"Before reconciliation: one authorized artifact, {expected.count('ok')} successful delivery records."
+        )
     script = []
     if name == "pause":
         script = (
             [
-                delivery_plan(submitted=True),
+                delivery_plan(qualified=True),
                 write("Verified maintenance report."),
                 tool("send_email", **EMAIL),
                 finish(),
@@ -156,6 +160,7 @@ async def phase(name, root, database, *, separate=False):
                 report = (root / "workspace" / key / "report.md").read_bytes()
                 assert report.decode() == task["result"]
                 assert "writer: v3" in task["result"]
+                assert "reviewer: v3" in task["result"]
                 turns = 9 if separate else 5
                 assert task["totals"]["tokens_in"] == 10 * turns
                 assert task["totals"]["tokens_out"] == 3 * turns
@@ -185,6 +190,9 @@ async def phase(name, root, database, *, separate=False):
                     assert outcome.delivery_report_hash == digest == sha256(report).hexdigest()
                     assert outcome.review.verdict == "accept"
                     assert [e.name for e in events].count("write_file") == 1
+                    print(
+                        f"Verified unchanged report {digest} and {10 * turns}/{3 * turns} tokens."
+                    )
             else:
                 raise AssertionError("Crash injection point was not reached")
             print(name, key, approval["id"], task["status"], "verified")
