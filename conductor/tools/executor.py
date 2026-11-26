@@ -11,13 +11,14 @@ from datetime import datetime
 from pydantic import BaseModel, JsonValue, ValidationError
 
 from conductor.runtime import Clock, IdGenerator
-from conductor.schemas import FaultInjection, Specialist, TraceEvent, TraceStatus, TraceType
+from conductor.schemas import FaultInjection, Plan, Specialist, TraceEvent, TraceStatus, TraceType
 from conductor.tools.approval import (
     ApprovalKey,
     ApprovalRequired,
     ApprovalSource,
     approved_call,
     arguments_hash,
+    plan_declares_tool,
 )
 from conductor.tools.registry import Execution, Registration, ToolRegistry
 from conductor.tools.schemas import ToolError, ToolFailure
@@ -71,6 +72,13 @@ class ToolExecutor:
         self._faults_used: set[tuple[str, str, str]] = set()
         self._published: set[str] = set()
         self._sequence: dict[str, int] = defaultdict(int)
+        self._plans: dict[str, Plan] = {}
+
+    def bind_validated_plan(self, task_id: str, plan: Plan) -> None:
+        self._plans[task_id] = plan.model_copy(deep=True)
+
+    def sensitive_eligible(self, task_id: str, subtask_id: str, tool: str) -> bool:
+        return plan_declares_tool(self._plans.get(task_id), subtask_id, tool)
 
     def restore(self, events: Sequence[TraceEvent], now: datetime) -> None:
         for event in events:
@@ -149,6 +157,13 @@ class ToolExecutor:
             metadata = entry.metadata
             if context.specialist not in metadata.allowed_specialists:
                 raise ToolFailure("forbidden_tool", "Specialist is not allowed to call this tool.")
+            if metadata.sensitive and not self.sensitive_eligible(
+                context.task_id, context.subtask_id, name
+            ):
+                raise ToolFailure(
+                    "sensitive_action_out_of_scope",
+                    "This subtask is not assigned this sensitive action. Finish the assigned work without it.",
+                )
             if argument_error is not None:
                 raise ToolFailure("invalid_input", argument_error.message)
             try:

@@ -13,7 +13,7 @@ from conductor.agents import WRITER_PROMPT_VERSION
 from conductor.agents.plan_validation import ready_subtasks, topological_order, validate_plan
 from conductor.agents.reviewer import assess
 from conductor.agents.specialists import Meter, SpecialistLoop
-from conductor.agents.supervisor import InvalidPlan, Supervisor
+from conductor.agents.supervisor import PROMPT_VERSION, InvalidPlan, Supervisor
 from conductor.config.settings import Settings
 from conductor.db.approvals import Intent
 from conductor.graph.decisions import apply_decisions, requests
@@ -21,6 +21,7 @@ from conductor.graph.state import RETRYABLE_EXECUTION_ERRORS, Job, Outcome, Stat
 from conductor.llm.base import StructuredOutputError
 from conductor.schemas import Approval, ApprovalTrigger, Specialist, Subtask, SubtaskStatus
 from conductor.tools.schemas import ToolFailure
+from conductor.trace.redaction import safe_trace
 
 
 def is_delivery_only(subtask: Subtask, report_writer: Subtask) -> bool:
@@ -44,7 +45,9 @@ def is_delivery_only(subtask: Subtask, report_writer: Subtask) -> bool:
     confirmation = re.fullmatch(
         r"(?:email delivery confirmation|confirmation of (?:simulated )?email delivery|"
         r"confirmation that the email(?: (?:containing|with) (?:(?!and\b|then\b|or\b)[\w-]+ )*[\w-]+)?"
-        r" (?:has been|was) (?:sent|prepared|delivered)(?: to " + address + r")?)\.?",
+        r" (?:has been|was) (?:sent|prepared|delivered)(?: to " + address + r")?|"
+        r"confirmation that the (?:(?!and\b|then\b|or\b)[\w-]+ )+"
+        r"email has been submitted for sending)\.?",
         subtask.expected_output,
         re.IGNORECASE,
     )
@@ -147,7 +150,13 @@ async def run_graph(
     async def plan(state: State) -> State:
         meter = new_meter("supervisor")
         try:
-            draft = await supervisor.plan(state["goal"], observe=meter.observe)
+            draft = await supervisor.plan(
+                state["goal"],
+                observe=meter.observe,
+                prompt_version=PROMPT_VERSION
+                if state.get("writer_prompt_version") == "v3"
+                else "v1",
+            )
             return {"plan": draft.plan, "planning_usage": meter.usage}
         except InvalidPlan:
             return {"error": "invalid_plan", "planning_usage": meter.usage}
@@ -170,6 +179,7 @@ async def run_graph(
 
     async def execute(state: State) -> State:
         loop.check()
+        loop.executor.bind_validated_plan(task_id, state["plan"])
         outcomes = latest_outcomes(state)
         state = {**state, "outcomes": outcomes}
         done = {key for key, item in outcomes.items() if item.status == SubtaskStatus.DONE}
@@ -322,6 +332,17 @@ async def run_graph(
                 "dependency_observations": job.dependency_evidence,
                 "delivery_warnings": candidate.warnings,
             }
+            review_version = "v2" if job.writer_prompt_version == "v3" else "v1"
+            if review_version == "v2":
+                evidence["authorized_delivery_receipts"] = [
+                    {
+                        "approval_id": delivery.approval_id,
+                        "occurrence": delivery.occurrence,
+                        "recipient": safe_trace(delivery.arguments.to),
+                        "receipt": delivery.receipt.model_dump(mode="json"),
+                    }
+                    for delivery in candidate.deliveries
+                ]
             try:
                 result = await assess(
                     config,
@@ -329,10 +350,13 @@ async def run_graph(
                     loop.factory,
                     evidence,
                     meter.observe,
+                    prompt_version=review_version,
                     email_delivery_deferred=(
                         job.subtask.specialist == Specialist.WRITER
                         and report is not None
-                        and "tool:send_email" in job.subtask.inputs
+                        and loop.executor.sensitive_eligible(
+                            job.task_id, job.subtask.id, "send_email"
+                        )
                         and candidate.email_invocation != "executed"
                     ),
                 )
@@ -460,6 +484,12 @@ async def run_graph(
             snapshot = await graph.aget_state(graph_config)
             if not snapshot.next:
                 return cast(State, snapshot.values)
+            restored = cast(State, snapshot.values)
+            if (
+                "plan" in restored
+                and validate_plan(restored["plan"], max_subtasks=config.max_subtasks).valid
+            ):
+                loop.executor.bind_validated_plan(task_id, restored["plan"])
             initial = Command(resume=True) if snapshot.interrupts else None
         result = await graph.ainvoke(initial, graph_config, durability="sync")
         return cast(State, result)

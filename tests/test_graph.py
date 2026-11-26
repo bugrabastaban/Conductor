@@ -24,7 +24,7 @@ GOAL = "Compare the three cloud plans and email the recommendation."
 REPORT = "# Recommendation\nChoose Boreal for the lowest annual cost, $810."
 PUBLISHED = (
     REPORT
-    + "\n\n<!-- Conductor prompt versions: researcher: v2; writer: v2; supervisor, analyst, reviewer: v1 -->\n"
+    + "\n\n<!-- Conductor prompt versions: researcher: v2; writer: v3; supervisor, reviewer: v2; analyst: v1 -->\n"
 )
 EMAIL = {"to": "team@example.com", "subject": "Report", "body": "See the report."}
 
@@ -284,7 +284,7 @@ def test_forbidden_unknown_invalid_and_over_budget_are_traced(tmp_path):
     h = Harness(
         tmp_path,
         [
-            draft(sub(1)),
+            draft(sub(1, tools=["send_email"])),
             tool("calculator", expression="1+1"),
             tool("nonexistent"),
             tool("send_email", wrong=True),

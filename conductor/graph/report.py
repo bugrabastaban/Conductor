@@ -111,6 +111,8 @@ def report_content(content: str, writer_version: str = WRITER_PROMPT_VERSION) ->
         if writer_version == "v1"
         else f"writer: {writer_version}; supervisor, analyst, reviewer: v1"
     )
+    if writer_version == "v3":
+        versions = "writer: v3; supervisor, reviewer: v2; analyst: v1"
     return (
         content.rstrip()
         + f"\n\n<!-- Conductor prompt versions: researcher: {RESEARCHER_PROMPT_VERSION}; {versions} -->\n"

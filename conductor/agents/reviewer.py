@@ -40,8 +40,9 @@ async def assess(
     observe: Callable[[TokenUsage | None], None],
     *,
     email_delivery_deferred: bool = False,
+    prompt_version: str = "v1",
 ) -> Review:
-    prompt = PROMPT.read_text(encoding="utf-8")
+    prompt = PROMPT.with_name(f"reviewer_{prompt_version}.md").read_text(encoding="utf-8")
     if email_delivery_deferred:
         prompt += (
             "\nThis subtask requests a report and email delivery. Review the full report "

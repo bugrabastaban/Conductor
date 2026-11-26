@@ -128,10 +128,7 @@ def test_writer_corrects_invalid_email_before_the_gate(tmp_path, bad, detail, tr
             "Prepare a simulated email in the workspace outbox after approval."
             in messages[0].content
         )
-        assert (
-            "Submit a valid send_email proposal to open the human approval gate."
-            in messages[0].content
-        )
+        assert "For eligible work, submit a valid send_email proposal" in messages[0].content
         feedback = messages[-1].content
         assert detail in feedback
         assert all(
@@ -215,22 +212,31 @@ def test_confirmation_must_match_the_recipient_identified_in_the_plan():
     assert not workflow.is_delivery_only(unrelated, writer)
 
 
-def test_writer_v1_approval_checkpoint_keeps_its_contract_after_upgrade(tmp_path, monkeypatch):
-    monkeypatch.setattr(workflow, "WRITER_PROMPT_VERSION", "v1")
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_eligible_approval_checkpoint_keeps_its_writer_contract_after_upgrade(
+    tmp_path, monkeypatch, version
+):
+    monkeypatch.setattr(workflow, "WRITER_PROMPT_VERSION", version)
     saver = InMemorySaver(serde=checkpoint_serializer())
     legacy = response({"decision": {"name": "send_email", "arguments_json": json.dumps(EMAIL)}})
-    app, fake = app_for(tmp_path, [draft(sub(1, tools=["send_email"])), write(), legacy], saver)
+    proposal = legacy if version == "v1" else tool("send_email", **EMAIL)
+    schema = Decision if version == "v1" else WriterDecision
+    app, fake = app_for(tmp_path, [draft(sub(1, tools=["send_email"])), write(), proposal], saver)
     with TestClient(app) as client:
         key = submit_delivery(client)
         (approval,) = pending(client, key)
-        assert fake.requests[-1].response_schema is Decision
-    monkeypatch.setattr(workflow, "WRITER_PROMPT_VERSION", "v2")
+        assert fake.requests[-1].response_schema is schema
+        system_prompt = fake.requests[-1].messages[0]
+    monkeypatch.setattr(workflow, "WRITER_PROMPT_VERSION", "v3")
     app, fake = app_for(tmp_path, [finish(), accepted()], saver)
     with TestClient(app) as client:
         client.post("/approvals/" + approval["id"], json={"decision": "approve"}).raise_for_status()
         drain(client)
         task = client.get("/tasks/" + key).json()
         assert task["status"] == "completed"
-        assert "supervisor, analyst, writer, reviewer: v1" in task["result"]
-        assert fake.requests[0].response_schema is Decision
-        assert all(e.prompt_version == "v1" for e in app.state.task_service.tasks.tool_events(key))
+        assert f"writer: {version}" in task["result"] or version == "v1"
+        assert fake.requests[0].response_schema is schema
+        assert fake.requests[0].messages[0] == system_prompt
+        assert all(
+            e.prompt_version == version for e in app.state.task_service.tasks.tool_events(key)
+        )

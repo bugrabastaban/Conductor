@@ -51,7 +51,10 @@ def pending(client, key):
     ["low_plan_confidence", "repeated_subtask_failure", "low_review_score", "sensitive_tool"],
 )
 def test_trigger_decisions(tmp_path, trigger, decision):
-    steps = [draft(sub(1), confidence=0.1 if trigger == "low_plan_confidence" else 0.9)]
+    tools = ["send_email"] if trigger == "sensitive_tool" else []
+    steps = [
+        draft(sub(1, tools=tools), confidence=0.1 if trigger == "low_plan_confidence" else 0.9)
+    ]
     replacement = None
     if trigger == "sensitive_tool":
         steps.extend([write("Report"), tool("send_email", **EMAIL), finish(), accepted()])
@@ -161,7 +164,9 @@ def test_nonblocking_budget_crossing(tmp_path):
 
 def test_resolved_wakeup_survives_rebuild_and_conflicting_artifact(tmp_path):
     saver = InMemorySaver(serde=checkpoint_serializer())
-    app, _ = app_for(tmp_path, [draft(sub(1)), write(), tool("send_email", **EMAIL)], saver)
+    app, _ = app_for(
+        tmp_path, [draft(sub(1, tools=["send_email"])), write(), tool("send_email", **EMAIL)], saver
+    )
     with TestClient(app) as client:
         key = submit(client)
         (row,) = pending(client, key)
@@ -329,13 +334,15 @@ DELIVERY_GOAL = "Write a maintenance summary and email it to the operations team
 DELIVERY_CONFIRMATION = "The authorized simulated email was prepared."
 
 
-def delivery_plan(*, report_write=True, combined=False, ambiguous=False):
+def delivery_plan(*, report_write=True, combined=False, ambiguous=False, submitted=False):
     writer = sub(1, tools=["write_file"] if report_write else [])
     delivery = sub(2, deps=[1], tools=["send_email", "write_file"] if combined else ["send_email"])
     delivery["inputs"].append("s1")
     delivery["description"] = "Email the maintenance summary to ops@example.test."
     delivery["expected_output"] = (
-        "Confirmation that the email containing the summary has been sent to ops@example.test."
+        "Confirmation that the recommendation email has been submitted for sending."
+        if submitted
+        else "Confirmation that the email containing the summary has been sent to ops@example.test."
     )
     if ambiguous:
         delivery["description"] += " Write a new report."
@@ -413,8 +420,8 @@ def test_separate_delivery_retries_then_resumes_with_false_email_only(tmp_path, 
         (artifact,) = artifacts
         assert json.loads(artifact.read_bytes()) == arguments
         assert events[-1].meta["approval_id"] == approval["id"]
-        assert all(e.prompt_version == "v2" for e in events)
-        assert "writer: v2" in task["result"]
+        assert all(e.prompt_version == "v3" for e in events)
+        assert "writer: v3" in task["result"]
         (receipt,) = outcome.deliveries
         assert receipt.approval_id == approval["id"] and receipt.occurrence == "2:1"
         assert receipt.arguments.model_dump() == arguments

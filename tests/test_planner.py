@@ -171,7 +171,7 @@ def response(*subtasks, **changes):
 def test_supervisor_uses_structured_response_without_tool_calls(tmp_path):
     supervisor, fake = scripted(tmp_path, response(step(inputs=["tool:write_file"])))
     result = asyncio.run(supervisor.plan(GOAL, run_index=7))
-    assert result.attempts == 1 and result.prompt_version == "v1"
+    assert result.attempts == 1 and result.prompt_version == "v2"
     assert result.plan.goal == GOAL
     assert len(fake.requests) == 1
     request = fake.requests[0]

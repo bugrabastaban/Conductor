@@ -4,12 +4,13 @@ from itertools import count
 
 import pytest
 from sqlalchemy.orm import sessionmaker
+from test_graph import draft, sub
 
 from conductor.db.approvals import AlreadyResolved, Approvals, Intent, Resolution
 from conductor.db.session import create_tables, make_engine
 from conductor.db.tasks import Tasks
 from conductor.runtime import FixedClock, FixedIdGenerator
-from conductor.schemas import ApprovalContext, TaskCreate
+from conductor.schemas import ApprovalContext, Plan, TaskCreate
 
 
 @pytest.fixture
@@ -35,7 +36,8 @@ def repo(tmp_path):
         reasoning="Email requires approval.",
     )
     with tasks.sessions.begin() as session:
-        store.create(session, intent, ApprovalContext(goal=task.goal, step="s1"))
+        plan = Plan.model_validate_json(draft(sub(1, tools=["send_email"])).text)
+        store.create(session, intent, ApprovalContext(goal=task.goal, plan=plan, step="s1"))
     yield store, intent
     engine.dispose()
 

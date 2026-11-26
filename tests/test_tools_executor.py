@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from test_graph import draft, sub
 
 from conductor.config.settings import Settings
 from conductor.llm.live import LiveCalls
@@ -13,6 +14,7 @@ from conductor.schemas import (
     Approval,
     ApprovalContext,
     FaultInjection,
+    Plan,
     Specialist,
     Tool,
     TraceStatus,
@@ -37,6 +39,12 @@ FIXTURES = Path(__file__).resolve().parents[1] / "datasets" / "tool_fixtures"
 RESEARCH = Invocation("task", "s1", Specialist.RESEARCHER)
 ANALYST = Invocation("task", "s2", Specialist.ANALYST)
 WRITER = Invocation("task", "s3", Specialist.WRITER)
+
+
+def bind_email_plan(executor):
+    executor.bind_validated_plan(
+        "task", Plan.model_validate_json(draft(sub(3, tools=["send_email"])).text)
+    )
 
 
 class Time:
@@ -332,6 +340,7 @@ def test_approval_gate_checks_exact_trusted_record(tmp_path):
         approvals=source,
         secrets=("sample-key-must-not-appear",),
     )
+    bind_email_plan(executor)
     arguments = {
         "to": "team@example.com",
         "subject": "Hello",
@@ -395,6 +404,7 @@ def test_modified_approval_only_authorizes_effective_arguments(tmp_path):
         ids(),
         approvals=source,
     )
+    bind_email_plan(executor)
     original = {"to": "one@example.com", "subject": "status", "body": "original"}
     effective = {**original, "to": "two@example.com"}
     source.records = [
@@ -432,6 +442,7 @@ def test_untrusted_page_text_cannot_authorize_email(tmp_path):
         FixedClock(NOW),
         ids(),
     )
+    bind_email_plan(executor)
 
     async def run():
         page = await executor.invoke(

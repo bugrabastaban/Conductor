@@ -103,6 +103,8 @@ Defaults: `rate_limit` 20 calls/min, `timeout_s` 15 (10 for `fetch_url`, 5 for `
 
 ### 4.3 Sensitive-action gate
 
+A sensitive tool call is eligible for approval only when the validated plan declares that tool for the current subtask. Execution still requires approval of the exact call.
+
 The tool executor checks `sensitive` before running a tool. If true and there is no approved `Approval` for exactly this call (same task, subtask, tool, arguments hash), the executor does not run the tool: it raises a gate signal that the graph turns into an `approve_action` approval (section 8). After approval the executor runs the tool with the approved (possibly modified) arguments and records the approval id in the `tool_call` event.
 
 ---

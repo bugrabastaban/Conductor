@@ -12,8 +12,7 @@ from conductor.llm.live import LiveCalls
 from conductor.schemas import MemorySeed, Plan, Specialist
 from conductor.tools.catalog import builtin_tools
 
-PROMPT_VERSION = "v1"
-_PROMPT_PATH = Path(__file__).with_name("prompts") / f"supervisor_{PROMPT_VERSION}.md"
+PROMPT_VERSION = "v2"
 
 
 @dataclass(frozen=True)
@@ -46,7 +45,6 @@ class Supervisor:
         self._model = model
         self._factory = factory
         self._max_subtasks = min(max_subtasks, MAX_SUBTASKS)
-        prompt = _PROMPT_PATH.read_text(encoding="utf-8").rstrip()
         tools = builtin_tools()
         permissions = [
             f"- {specialist.value}: "
@@ -55,9 +53,7 @@ class Supervisor:
             )
             for specialist in Specialist
         ]
-        self._system = "\n".join(
-            [prompt, "", f"Configured subtask limit: {self._max_subtasks}.", *permissions]
-        )
+        self._permissions = permissions
 
     async def plan(
         self,
@@ -66,7 +62,16 @@ class Supervisor:
         *,
         run_index: int = 0,
         observe: Callable[[TokenUsage | None], None] | None = None,
+        prompt_version: str = PROMPT_VERSION,
     ) -> PlanningResult:
+        prompt = (
+            (Path(__file__).with_name("prompts") / f"supervisor_{prompt_version}.md")
+            .read_text(encoding="utf-8")
+            .rstrip()
+        )
+        system = "\n".join(
+            [prompt, "", f"Configured subtask limit: {self._max_subtasks}.", *self._permissions]
+        )
         user_content = "Goal (JSON data)\n" + json.dumps(goal, ensure_ascii=False)
         if memories:
             experience = [{"kind": memory.kind, "text": memory.text} for memory in memories]
@@ -84,7 +89,7 @@ class Supervisor:
             request = LLMRequest(
                 model=self._model,
                 messages=[
-                    Message(role="system", content=self._system),
+                    Message(role="system", content=system),
                     Message(role="user", content=content),
                 ],
                 response_schema=Plan,
@@ -103,6 +108,6 @@ class Supervisor:
                     observe(response)
                 validation = validate_plan(response.text, max_subtasks=self._max_subtasks)
                 if validation.plan is not None:
-                    return PlanningResult(validation.plan, attempt)
+                    return PlanningResult(validation.plan, attempt, prompt_version)
                 errors = validation.errors
         raise InvalidPlan(errors)

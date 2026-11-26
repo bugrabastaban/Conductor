@@ -63,7 +63,7 @@ def test_cli_prints_replayed_plan_and_validation(tmp_path, monkeypatch, capsys):
     assert not captured.err
     assert document["plan"]["goal"] == GOAL
     assert document["validation"] == {"valid": True, "errors": [], "attempts": 1}
-    assert document["prompt_version"] == "v1"
+    assert document["prompt_version"] == "v2"
 
 
 def test_cli_reports_replay_miss_without_provider(tmp_path, monkeypatch, capsys):

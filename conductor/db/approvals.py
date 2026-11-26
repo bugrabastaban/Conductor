@@ -23,6 +23,7 @@ from conductor.schemas import (
     Memory,
     Schema,
 )
+from conductor.tools.approval import plan_declares_tool
 from conductor.tools.schemas import SendEmailInput
 from conductor.tools.workspace import MAX_FILE_BYTES
 from conductor.trace.redaction import safe_trace
@@ -131,6 +132,10 @@ class Approvals:
     ) -> None:
         if session.get(ApprovalRow, intent.id) is not None:
             return
+        if intent.trigger == ApprovalTrigger.SENSITIVE_TOOL and not self._sensitive_eligible(
+            context, intent.subtask_id, intent.proposal
+        ):
+            raise ValueError("sensitive_action_out_of_scope")
         notify = intent.trigger == "budget_exceeded"
         now = self.tasks.clock.now()
         row = ApprovalRow(
@@ -155,6 +160,13 @@ class Approvals:
         self._event(session, row, "approval_requested")
         if notify:
             self._event(session, row, "approval_resolved")
+
+    @staticmethod
+    def _sensitive_eligible(
+        context: ApprovalContext, subtask_id: str | None, proposal: JsonValue
+    ) -> bool:
+        tool = proposal.get("tool") if isinstance(proposal, dict) else None
+        return isinstance(tool, str) and plan_declares_tool(context.plan, subtask_id, tool)
 
     def materialize(self, state: State, elapsed: float, *, waiting: bool) -> None:
         key = state["task_id"]
@@ -236,6 +248,14 @@ class Approvals:
                 raise KeyError(key)
             if row.status != "pending":
                 raise AlreadyResolved
+            if (
+                row.trigger == ApprovalTrigger.SENSITIVE_TOOL
+                and body.decision != ApprovalDecision.REJECT
+                and not self._sensitive_eligible(
+                    ApprovalContext.model_validate(row.context), row.subtask_id, row.proposed_action
+                )
+            ):
+                raise ValueError("sensitive_action_out_of_scope")
             payload = body.payload
             if body.decision == "modify":
                 if row.trigger == "low_plan_confidence":
@@ -258,10 +278,12 @@ class Approvals:
                     context = ApprovalContext.model_validate(row.context)
                     plan = context.plan
                     version = (
-                        "v2"
+                        context.step.get("writer_prompt_version")
                         if isinstance(context.step, dict)
-                        and context.step.get("writer_prompt_version") == "v2"
-                        else "v1"
+                        else None
+                    )
+                    writer_version = (
+                        version if isinstance(version, str) and version in ("v2", "v3") else "v1"
                     )
                     if (
                         plan
@@ -269,7 +291,7 @@ class Approvals:
                             sub.id == row.subtask_id and sub.specialist == "writer"
                             for sub in plan.subtasks
                         )
-                        and len(report_content(payload, version).encode()) > MAX_FILE_BYTES
+                        and len(report_content(payload, writer_version).encode()) > MAX_FILE_BYTES
                     ):
                         raise ValueError
             elif payload is not None:

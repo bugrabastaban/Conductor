@@ -14,7 +14,17 @@ from conductor.schemas import (
     ApprovalLevel,
     ApprovalStatus,
     ApprovalTrigger,
+    Plan,
 )
+
+
+def plan_declares_tool(plan: Plan | None, subtask_id: str | None, tool: str) -> bool:
+    if plan is None:
+        return False
+    return any(
+        sub.id == subtask_id and f"tool:{tool}" in {entry.strip() for entry in sub.inputs}
+        for sub in plan.subtasks
+    )
 
 
 @dataclass(frozen=True)
