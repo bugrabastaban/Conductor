@@ -171,14 +171,23 @@ class Approvals:
                 outcome = state.get("outcomes", {}).get(intent.subtask_id or "")
                 extra: dict[str, JsonValue] = {}
                 if intent.trigger == ApprovalTrigger.REPEATED_SUBTASK_FAILURE and outcome:
-                    history = [
-                        entry
-                        for work_key, record in state.get("history", {}).items()
+                    prior_attempts = {
+                        record.attempt: record.evidence
+                        # Each resumed work record includes the earlier calls for its attempt.
+                        # Select the most complete record once, without duplicating gate evidence.
+                        for work_key, record in sorted(
+                            state.get("history", {}).items(),
+                            key=lambda item: (
+                                item[1].attempt,
+                                item[1].result.tool_calls_used,
+                                len(item[1].evidence),
+                            ),
+                        )
                         if work_key.startswith(f"{intent.subtask_id}:")
                         and work_key.endswith(":work")
                         and record.attempt < outcome.attempt
-                        for entry in record.evidence
-                    ]
+                    }
+                    history = [entry for evidence in prior_attempts.values() for entry in evidence]
                     extra["prior_evidence"] = [
                         safe_trace({**entry, "input": None}) for entry in history[-12:]
                     ]

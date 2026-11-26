@@ -4,9 +4,10 @@ import json
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, Field, JsonValue, TypeAdapter, WithJsonSchema
+from pydantic import BaseModel, Field, JsonValue, TypeAdapter, WithJsonSchema, model_validator
+from pydantic_core import PydanticCustomError
 
 from conductor.agents import RESEARCHER_PROMPT_VERSION
 from conductor.config.settings import Settings
@@ -75,12 +76,32 @@ class WriterToolRequest(RequestTool):
         }
     )
 
+    @model_validator(mode="after")
+    def require_typed_email(self) -> Self:
+        if self.name == "send_email":
+            try:
+                json.loads(self.arguments_json)
+            except (ValueError, RecursionError):
+                raise PydanticCustomError(
+                    "email_argument_json", "Malformed email arguments"
+                ) from None
+            raise PydanticCustomError("email_arguments_object", "Email arguments must be an object")
+        return self
+
 
 class WriterDecision(Schema):
     decision: SendEmailRequest | WriterToolRequest | Finish | Blocked
 
 
 def email_argument_error(failure: StructuredOutputError) -> ToolError | None:
+    for issue in failure.issues:
+        if issue.code in ("email_argument_json", "email_arguments_object"):
+            prefix = "Malformed argument JSON. " if issue.code == "email_argument_json" else ""
+            return ToolError(
+                error="invalid_input",
+                message=prefix
+                + "Use an arguments object with to, subject, and body as strings. Submit a corrected proposal.",
+            )
     # A matching union branch with an invalid payload has no error on its literal name.
     paths = [
         (issue.location[2:], issue.code)
@@ -425,14 +446,6 @@ class SpecialistLoop:
                                 error="invalid_input",
                                 message="Malformed argument JSON. Use a complete JSON object for arguments.",
                             )
-                    if typed_email and action.name == "send_email":
-                        prefix = "Malformed argument JSON. " if argument_error else ""
-                        arguments = None
-                        argument_error = ToolError(
-                            error="invalid_input",
-                            message=prefix
-                            + "Use an arguments object with to, subject, and body as strings. Submit a corrected proposal.",
-                        )
                 try:
                     result = await self.executor.invoke(
                         replace(context, occurrence=f"{job.attempt}:{count}"),

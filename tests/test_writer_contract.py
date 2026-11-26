@@ -92,7 +92,9 @@ def test_typed_email_round_trips_through_installed_adapters(provider):
             True,
         ),
         (
-            response({"decision": {"name": "send_email", "arguments_json": '{"body":"secret\n'}}),
+            response(
+                {"decision": {"name": "send_email", "arguments_json": '{"body":"secret-body\n'}}
+            ),
             "Malformed argument JSON",
             True,
         ),
@@ -132,7 +134,10 @@ def test_writer_corrects_invalid_email_before_the_gate(tmp_path, bad, detail, tr
         )
         feedback = messages[-1].content
         assert detail in feedback
-        assert "private@example.test" not in feedback and "secret-body" not in feedback
+        assert all(
+            "private@example.test" not in m.content and "secret-body" not in m.content
+            for m in messages
+        )
         events = app.state.task_service.tasks.tool_events(key)
         assert [e.status for e in events if e.name == "send_email"] == (
             ["error", "escalated"] if traced else ["escalated"]
@@ -140,6 +145,10 @@ def test_writer_corrects_invalid_email_before_the_gate(tmp_path, bad, detail, tr
         if traced:
             assert events[-2].input is None and events[-2].meta["charged"] is False
             assert events[-2].output["error"] == "invalid_input"
+        assert all(
+            json.loads(item.read_bytes())["text"] != bad.text
+            for item in (tmp_path / "cache").glob("*.json")
+        )
         assert not list((tmp_path / "workspace" / "outbox").glob("*.json"))
 
 
