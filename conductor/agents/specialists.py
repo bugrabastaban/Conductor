@@ -255,6 +255,8 @@ class SpecialistLoop:
                         "upstream_report_hash",
                         "deliveries",
                         "writer_prompt_version",
+                        "reviewer_prompt_version",
+                        "requirements",
                     }
                 ),
             ),
@@ -307,6 +309,7 @@ class SpecialistLoop:
             count = resumed.result.tool_calls_used
             saved_turns = saved.get("turns")
             turns = saved_turns if isinstance(saved_turns, int) else count
+            assert resumed.attempt == job.attempt
             proof = resumed.report_hash
             evidence.extend(resumed.evidence)
             gated = False
@@ -426,8 +429,21 @@ class SpecialistLoop:
                         notes=action.notes,
                         tool_calls_used=count,
                     )
-                    email = gated or email_eligible
-                    if job.delivery_only and proof:
+                    if job.requirements is not None and job.requirements.report and not proof:
+                        error = "report_write_missing"
+                        warnings.append("Requested report has no verified write.")
+                    elif (
+                        job.requirements is not None
+                        and job.requirements.delivery
+                        and not any(
+                            self.executor.confirms_delivery(
+                                receipt.authorization(job.task_id, sub.id), receipt.receipt
+                            )
+                            for receipt in deliveries
+                        )
+                    ):
+                        error = "delivery_unverified"
+                    elif job.delivery_only and proof:
                         error = "delivery_report_conflict"
                         warnings.append(
                             "Delivery-only work attempted to replace the accepted report."
@@ -445,9 +461,19 @@ class SpecialistLoop:
                             else:
                                 delivery_report_hash = job.upstream_report_hash
                                 status = SubtaskStatus.DONE
-                    elif (job.terminal or email) and not proof:
+                    elif (
+                        job.requirements is None
+                        and (job.terminal or gated or email_eligible)
+                        and not proof
+                    ):
                         warnings.append("Requested report has no verified write.")
                     elif proof or final.output.strip():
+                        if job.requirements is not None and proof:
+                            try:
+                                self.workspace.candidate(sub.id, job.attempt, proof)
+                            except ToolFailure:
+                                error = "report_unverified"
+                                break
                         status = SubtaskStatus.DONE
                     break
                 # The last turn permits a final answer only. Even over-budget requests

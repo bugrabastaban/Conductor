@@ -41,7 +41,7 @@ def test_report_revision_or_exhaustion(tmp_path, allow_revision):
 def test_failure_retry_exhaustion(tmp_path, budget):
     h = Harness(tmp_path, [draft(sub(1)), finish(), finish()], max_subtask_retries=budget)
     state = asyncio.run(h.run())
-    assert state["error"] == "subtask_failed"
+    assert state["error"] == "report_write_missing"
     outcome = state["outcomes"]["s1"]
     assert outcome.failures == outcome.attempt == budget + 1
     assert not h.reviewer.requests
@@ -167,13 +167,18 @@ def test_fixture_fault_is_task_local_and_observed(tmp_path, mode, first, second)
     asyncio.run(run())
 
 
-def test_replaced_draft_cannot_receive_review_or_publication(tmp_path):
+@pytest.mark.parametrize("missing", [False, True])
+def test_changed_draft_cannot_receive_review_or_publication(tmp_path, missing):
     h = Harness(tmp_path, [draft(sub(1)), write(), finish()])
 
     def change_draft(state):
         item = state.get("outcomes", {}).get("s1")
         if item and item.status == "in_review":
-            (tmp_path / "task" / "drafts" / "s1-1.md").write_text("replacement")
+            path = tmp_path / "task" / "drafts" / "s1-1.md"
+            if missing:
+                path.unlink()
+            else:
+                path.write_text("replacement")
 
     h.persist = change_draft
     state = asyncio.run(h.run())
@@ -377,19 +382,23 @@ def test_tool_error_can_recover_inside_an_attempt(tmp_path, failed_call, error):
     ],
 )
 def test_email_warnings_follow_executor_observations(tmp_path, calls, email_status, warning):
-    h = Harness(tmp_path, [draft(sub(1, tools=["send_email"])), write(), *calls, finish()])
+    h = Harness(
+        tmp_path,
+        [draft(sub(1, tools=["send_email"])), write(), *calls, finish()],
+        max_subtask_retries=0,
+    )
     state = asyncio.run(h.run())
-    if state.get("intents"):
+    if email_status == ["escalated"]:
         assert state["intents"][0]["trigger"] == "sensitive_tool"
         assert not h.reviewer.requests and not list(tmp_path.rglob("outbox"))
         assert [
             e.status for e in h.records.events_for("task") if e.name == "send_email"
         ] == email_status
         return
-    assert state["error"] is None
+    assert state["error"] == "delivery_unverified"
+    assert state["intents"][0]["trigger"] == "repeated_subtask_failure"
     assert len(state["warnings"]) == 1 and warning in state["warnings"][0]
     events = h.records.events_for("task")
     assert [event.status for event in events if event.name == "send_email"] == email_status
-    prompt = h.reviewer.requests[0].messages[0].content
-    assert "subtask requests a report and email delivery" in prompt
+    assert not h.reviewer.requests and not state.get("result")
     assert not list(tmp_path.rglob("outbox"))

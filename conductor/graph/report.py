@@ -19,6 +19,9 @@ class TaskWorkspace(Workspace):
         self._receipt: ContextVar[str | None] = ContextVar("report_write_receipt", default=None)
         self._draft: ContextVar[str | None] = ContextVar("writer_draft", default=None)
         self._writer_version = ContextVar("writer_version", default=WRITER_PROMPT_VERSION)
+        self._reviewer_version: ContextVar[str | None] = ContextVar(
+            "reviewer_version", default=None
+        )
 
     @contextmanager
     def attempt(
@@ -28,13 +31,16 @@ class TaskWorkspace(Workspace):
         *,
         human: bool = False,
         writer_version: str = WRITER_PROMPT_VERSION,
+        reviewer_version: str | None = None,
     ) -> Iterator[None]:
         token = self._draft.set(f"drafts/{subtask}-{number}{'-human' if human else ''}.md")
         receipt = self._receipt.set(None)
         version = self._writer_version.set(writer_version)
+        review_version = self._reviewer_version.set(reviewer_version)
         try:
             yield
         finally:
+            self._reviewer_version.reset(review_version)
             self._writer_version.reset(version)
             self._receipt.reset(receipt)
             self._draft.reset(token)
@@ -97,14 +103,18 @@ class TaskWorkspace(Workspace):
             if draft is None or not content.strip():
                 raise ToolFailure("invalid_report", "A non-empty report requires a Writer attempt.")
             path = draft
-            content = report_content(content, self._writer_version.get())
+            content = report_content(
+                content, self._writer_version.get(), self._reviewer_version.get()
+            )
         written = super().write(path, content, check)
         if relative == "report.md":
             self._receipt.set(sha256(content.encode("utf-8")).hexdigest())
         return written
 
 
-def report_content(content: str, writer_version: str = WRITER_PROMPT_VERSION) -> str:
+def report_content(
+    content: str, writer_version: str = WRITER_PROMPT_VERSION, reviewer_version: str | None = None
+) -> str:
     content = EMAIL.sub(lambda m: f"{m[1] or ''}***@{m[2]}", content)
     versions = (
         "supervisor, analyst, writer, reviewer: v1"
@@ -112,7 +122,11 @@ def report_content(content: str, writer_version: str = WRITER_PROMPT_VERSION) ->
         else f"writer: {writer_version}; supervisor, analyst, reviewer: v1"
     )
     if writer_version == "v3":
-        versions = "writer: v3; supervisor, reviewer: v2; analyst: v1"
+        versions = (
+            "writer: v3; supervisor: v2; reviewer: v3; analyst: v1"
+            if reviewer_version == "v3"
+            else "writer: v3; supervisor, reviewer: v2; analyst: v1"
+        )
     return (
         content.rstrip()
         + f"\n\n<!-- Conductor prompt versions: researcher: {RESEARCHER_PROMPT_VERSION}; {versions} -->\n"

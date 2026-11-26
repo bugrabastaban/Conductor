@@ -205,6 +205,8 @@ class Approvals:
                     ]
                 if intent.trigger == ApprovalTrigger.LOW_REVIEW_SCORE:
                     extra["writer_prompt_version"] = state.get("writer_prompt_version", "v1")
+                    if "reviewer_prompt_version" in state:
+                        extra["reviewer_prompt_version"] = state["reviewer_prompt_version"]
                 context = ApprovalContext(
                     goal=state["goal"],
                     plan=state.get("plan"),
@@ -285,13 +287,20 @@ class Approvals:
                     writer_version = (
                         version if isinstance(version, str) and version in ("v2", "v3") else "v1"
                     )
+                    reviewer_version = (
+                        "v3"
+                        if isinstance(context.step, dict)
+                        and context.step.get("reviewer_prompt_version") == "v3"
+                        else None
+                    )
                     if (
                         plan
                         and any(
                             sub.id == row.subtask_id and sub.specialist == "writer"
                             for sub in plan.subtasks
                         )
-                        and len(report_content(payload, writer_version).encode()) > MAX_FILE_BYTES
+                        and len(report_content(payload, writer_version, reviewer_version).encode())
+                        > MAX_FILE_BYTES
                     ):
                         raise ValueError
             elif payload is not None:

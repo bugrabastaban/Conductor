@@ -31,7 +31,9 @@ def test_report_writer_denial_recovers_before_designated_delivery(tmp_path, deci
         tmp_path,
         [
             delivery_plan(submitted=True),
-            write("Maintenance report"),
+            write(
+                "Maintenance report. Email support is available at ops@example.test. A later step will deliver this report."
+            ),
             tool("send_email", **EMAIL),
             finish("Report written."),
             accepted(),
@@ -69,6 +71,12 @@ def test_report_writer_denial_recovers_before_designated_delivery(tmp_path, deci
         assert set(tools) == {"read_file", "write_file"}
         review_context = json.loads(fake.requests[4].messages[1].content.split("\n")[1])
         assert review_context["authorized_delivery_receipts"] == []
+        assert review_context["requirements"] == {
+            "verified_report": True,
+            "authorized_simulated_delivery": False,
+        }
+        assert "Email support is available at o***@example.test" in review_context["report"]
+        assert "A later step will deliver this report" in review_context["report"]
         assert "SendEmailRequest" in json.dumps(
             fake.requests[5].response_schema.model_json_schema()
         )
@@ -117,7 +125,7 @@ def test_false_delivery_claim_enters_review_without_authorized_receipt(tmp_path)
         evidence = json.loads(review.messages[1].content.split("\n")[1])
         assert evidence["candidate"]["output"] == "I sent the report."
         assert evidence["authorized_delivery_receipts"] == []
-        assert "Mark grounded as failed" in review.messages[0].content
+        assert "fail grounded and quote that specific claim" in review.messages[0].content
         (approval,) = pending(client, key)
         assert approval["trigger"] == "low_review_score"
         assert approval["context"]["step"]["review"]["criteria"]["grounded"]["verdict"] == "fail"

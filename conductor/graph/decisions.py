@@ -7,6 +7,7 @@ from pydantic import JsonValue
 
 from conductor.db.approvals import Intent
 from conductor.graph.report import TaskWorkspace
+from conductor.graph.requirements import step_requirements
 from conductor.graph.state import RETRYABLE_EXECUTION_ERRORS, Outcome, State, Usage
 from conductor.schemas import Approval, ApprovalTrigger, Plan, SubtaskStatus
 from conductor.tools.schemas import ToolFailure
@@ -86,6 +87,8 @@ def apply_decisions(
         key = intent.subtask_id
         assert key is not None
         sub = next(s for s in plan.subtasks if s.id == key)
+        reviewer_version = state.get("reviewer_prompt_version")
+        requirements = step_requirements(plan, sub) if reviewer_version == "v3" else None
         item = state["outcomes"][key].model_copy(deep=True)
         item.usage = Usage()
         item.human_approval_id = record.id
@@ -120,9 +123,13 @@ def apply_decisions(
             try:
                 requires_report = sub.specialist == "writer" and (
                     bool(item.report_hash)
-                    or "tool:write_file" in sub.inputs
-                    or not any(key in s.depends_on for s in plan.subtasks)
-                    and not item.delivery_report_hash
+                    or (
+                        requirements.report
+                        if requirements is not None
+                        else "tool:write_file" in sub.inputs
+                        or not any(key in s.depends_on for s in plan.subtasks)
+                        and not item.delivery_report_hash
+                    )
                 )
                 if item.delivery_report_hash:
                     workspace.verified_report(item.delivery_report_hash)
@@ -132,6 +139,7 @@ def apply_decisions(
                         item.attempt,
                         human=True,
                         writer_version=state.get("writer_prompt_version", "v1"),
+                        reviewer_version=reviewer_version,
                     ):
                         workspace.write("report.md", text, workspace.check)
                         item.report_hash = workspace.report_receipt

@@ -7,6 +7,7 @@ from collections.abc import Callable, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime
+from hashlib import sha256
 
 from pydantic import BaseModel, JsonValue, ValidationError
 
@@ -21,7 +22,7 @@ from conductor.tools.approval import (
     plan_declares_tool,
 )
 from conductor.tools.registry import Execution, Registration, ToolRegistry
-from conductor.tools.schemas import ToolError, ToolFailure
+from conductor.tools.schemas import SendEmailInput, SendEmailOutput, ToolError, ToolFailure
 from conductor.trace.recorder import TraceRecorder
 from conductor.trace.redaction import safe_trace
 
@@ -79,6 +80,18 @@ class ToolExecutor:
 
     def sensitive_eligible(self, task_id: str, subtask_id: str, tool: str) -> bool:
         return plan_declares_tool(self._plans.get(task_id), subtask_id, tool)
+
+    def confirms_delivery(self, key: ApprovalKey, output: SendEmailOutput) -> bool:
+        if not key.approval_id or key.approval_id not in self._published:
+            return False
+        identifier = sha256(key.approval_id.encode()).hexdigest()
+        return (
+            output.id == identifier
+            and output.path == f"outbox/{identifier}.json"
+            and output.simulated
+            and key.tool == "send_email"
+            and approved_call(self._approvals, key, SendEmailInput) == key.approval_id
+        )
 
     def restore(self, events: Sequence[TraceEvent], now: datetime) -> None:
         for event in events:
@@ -272,6 +285,8 @@ class ToolExecutor:
                 meta=meta,
             )
             self._recorder.record(event)
+            if name == "send_email" and status == TraceStatus.OK and approval_id:
+                self._published.add(approval_id)
             if observe is not None:
                 observe(event)
         assert error is not None

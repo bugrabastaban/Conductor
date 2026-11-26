@@ -1,5 +1,6 @@
 import asyncio
 import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -10,6 +11,7 @@ from test_graph import EMAIL, accepted, blocked, draft, finish, response, sub, t
 
 from conductor.agents.specialists import Decision, RequestTool, SendEmailRequest, WriterDecision
 from conductor.graph import workflow
+from conductor.graph.requirements import is_delivery_only
 from conductor.graph.state import checkpoint_serializer
 from conductor.llm.base import LLMRequest, Message
 from conductor.llm.gemini import GeminiProvider
@@ -205,18 +207,20 @@ def test_confirmation_must_match_the_recipient_identified_in_the_plan():
     from conductor.schemas import Plan
 
     writer, delivery = Plan.model_validate_json(delivery_plan().text).subtasks
-    assert workflow.is_delivery_only(delivery, writer)
+    assert is_delivery_only(delivery, writer)
     unrelated = delivery.model_copy(
         update={"expected_output": delivery.expected_output.replace("ops@", "other@")}
     )
-    assert not workflow.is_delivery_only(unrelated, writer)
+    assert not is_delivery_only(unrelated, writer)
 
 
-@pytest.mark.parametrize("version", ["v1", "v2"])
+@pytest.mark.parametrize("version", ["v1", "v2", "v3"])
 def test_eligible_approval_checkpoint_keeps_its_writer_contract_after_upgrade(
     tmp_path, monkeypatch, version
 ):
     monkeypatch.setattr(workflow, "WRITER_PROMPT_VERSION", version)
+    if version == "v3":
+        monkeypatch.setattr(workflow, "REVIEWER_PROMPT_VERSION", "v2")
     saver = InMemorySaver(serde=checkpoint_serializer())
     legacy = response({"decision": {"name": "send_email", "arguments_json": json.dumps(EMAIL)}})
     proposal = legacy if version == "v1" else tool("send_email", **EMAIL)
@@ -228,6 +232,7 @@ def test_eligible_approval_checkpoint_keeps_its_writer_contract_after_upgrade(
         assert fake.requests[-1].response_schema is schema
         system_prompt = fake.requests[-1].messages[0]
     monkeypatch.setattr(workflow, "WRITER_PROMPT_VERSION", "v3")
+    monkeypatch.setattr(workflow, "REVIEWER_PROMPT_VERSION", "v3")
     app, fake = app_for(tmp_path, [finish(), accepted()], saver)
     with TestClient(app) as client:
         client.post("/approvals/" + approval["id"], json={"decision": "approve"}).raise_for_status()
@@ -237,6 +242,12 @@ def test_eligible_approval_checkpoint_keeps_its_writer_contract_after_upgrade(
         assert f"writer: {version}" in task["result"] or version == "v1"
         assert fake.requests[0].response_schema is schema
         assert fake.requests[0].messages[0] == system_prompt
+        reviewer = "v2" if version == "v3" else "v1"
+        old_prompt = Path(f"conductor/agents/prompts/reviewer_{reviewer}.md").read_text(
+            encoding="utf-8"
+        )
+        assert fake.requests[1].messages[0].content == old_prompt
+        assert "requirements" not in fake.requests[1].messages[1].content
         assert all(
             e.prompt_version == version for e in app.state.task_service.tasks.tool_events(key)
         )

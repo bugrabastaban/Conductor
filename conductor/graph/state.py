@@ -5,6 +5,7 @@ from typing import Annotated, Literal, TypedDict
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from pydantic import BaseModel, Field, JsonValue
 
+from conductor.graph.requirements import StepRequirements
 from conductor.schemas import (
     Memory,
     MemorySeed,
@@ -16,6 +17,7 @@ from conductor.schemas import (
     Subtask,
     SubtaskStatus,
 )
+from conductor.tools.approval import ApprovalKey, arguments_hash
 from conductor.tools.schemas import SendEmailInput, SendEmailOutput
 
 
@@ -44,6 +46,16 @@ class DeliveryReceipt(BaseModel):
     arguments: SendEmailInput = Field(repr=False)
     receipt: SendEmailOutput
 
+    def authorization(self, task_id: str, subtask_id: str) -> ApprovalKey:
+        return ApprovalKey(
+            task_id,
+            subtask_id,
+            "send_email",
+            arguments_hash(self.arguments),
+            self.occurrence,
+            self.approval_id,
+        )
+
 
 # Execution failures eligible for a bounded additional attempt.
 RETRYABLE_EXECUTION_ERRORS = (
@@ -52,6 +64,7 @@ RETRYABLE_EXECUTION_ERRORS = (
     "subtask_failed",
     "delivery_unverified",
     "invalid_arguments",
+    "report_write_missing",
 )
 
 
@@ -89,6 +102,7 @@ class State(TypedDict, total=False):
     goal: str
     memories: list[MemorySeed | Memory]
     writer_prompt_version: str
+    reviewer_prompt_version: str
     intents: list[dict[str, JsonValue]]
     grants: list[str]
     rejected: bool
@@ -125,6 +139,8 @@ class Job(BaseModel):
     upstream_report_hash: str | None = None
     deliveries: list[DeliveryReceipt] = Field(default_factory=list, repr=False)
     writer_prompt_version: str = "v1"
+    reviewer_prompt_version: str | None = None
+    requirements: StepRequirements | None = None
 
 
 def checkpoint_serializer() -> JsonPlusSerializer:

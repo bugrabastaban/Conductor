@@ -24,7 +24,7 @@ GOAL = "Compare the three cloud plans and email the recommendation."
 REPORT = "# Recommendation\nChoose Boreal for the lowest annual cost, $810."
 PUBLISHED = (
     REPORT
-    + "\n\n<!-- Conductor prompt versions: researcher: v2; writer: v3; supervisor, reviewer: v2; analyst: v1 -->\n"
+    + "\n\n<!-- Conductor prompt versions: researcher: v2; writer: v3; supervisor: v2; reviewer: v3; analyst: v1 -->\n"
 )
 EMAIL = {"to": "team@example.com", "subject": "Report", "body": "See the report."}
 
@@ -162,8 +162,14 @@ class Harness:
 
 @pytest.mark.parametrize("attempted", [False, True])
 def test_demo_fixture_report_email_and_usage(tmp_path, attempted):
+    goal = GOAL if attempted else "Compare the three cloud plans and write a recommendation."
     scripts = [
-        draft(sub(1, "researcher"), sub(2, "analyst", [1]), sub(3, "writer", [2], ["send_email"])),
+        draft(
+            sub(1, "researcher"),
+            sub(2, "analyst", [1]),
+            sub(3, "writer", [2], ["send_email"] if attempted else []),
+            goal=goal,
+        ),
         tool("web_search", query="cloud plans"),
         tool("fetch_url", url="https://knowledge.example/cloud/boreal"),
         tool("fetch_url", url="https://knowledge.example/cloud/harbor"),
@@ -179,7 +185,7 @@ def test_demo_fixture_report_email_and_usage(tmp_path, attempted):
         scripts.append(tool("send_email", **EMAIL))
     scripts.append(finish())
     h = Harness(tmp_path, scripts)
-    state = asyncio.run(h.run())
+    state = asyncio.run(h.run(goal=goal))
     if attempted:
         assert not list(tmp_path.rglob("outbox"))
         state = asyncio.run(h.decide(state, "approve"))
@@ -193,16 +199,22 @@ def test_demo_fixture_report_email_and_usage(tmp_path, attempted):
     assert [(e.name, e.status) for e in events if e.name == "send_email"] == (
         [("send_email", "escalated"), ("send_email", "ok")] if attempted else []
     )
-    assert any("not attempted" in w for w in state["warnings"]) != attempted
+    assert not any("not attempted" in w for w in state["warnings"])
     assert state["totals"].tokens_in == 10 * (len(scripts) + 3)
     assert state["totals"].cost_usd == pytest.approx((len(scripts) + 3) * (3 + 7.5) / 1e6)
 
 
 def test_skipped_dependency_blocks_report_and_preserves_partial(tmp_path):
+    delivery = sub(2, deps=[1], tools=["send_email"])
+    delivery.update(
+        description="Email the report to owner@example.test.",
+        expected_output="Email delivery confirmation.",
+    )
+    delivery["inputs"].append("s1")
     h = Harness(
         tmp_path,
         [
-            draft(sub(1), sub(2, "writer", [1], ["send_email"]), sub(3, "writer", [2])),
+            draft(sub(1), delivery, sub(3, "writer", [2])),
             write(),
             finish(),
             tool("send_email", **EMAIL),

@@ -19,7 +19,7 @@ from conductor.schemas import (
     Tool,
     TraceStatus,
 )
-from conductor.tools.approval import ApprovalRequired, arguments_hash
+from conductor.tools.approval import ApprovalKey, ApprovalRequired, arguments_hash
 from conductor.tools.builtins import make_tool_executor, register_builtins
 from conductor.tools.executor import Invocation, ToolExecutor
 from conductor.tools.fixtures import Fixtures
@@ -376,6 +376,21 @@ def test_approval_gate_checks_exact_trusted_record(tmp_path):
             authorized, "send_email", dict(reversed(list(arguments.items())))
         )
         assert result.simulated
+        receipt_key = ApprovalKey(
+            "task", "s3", "send_email", arguments_hash(SendEmailInput(**arguments)), "1:1", valid.id
+        )
+        assert executor.confirms_delivery(receipt_key, result)
+        for mismatch in (
+            replace(receipt_key, task_id="other"),
+            replace(receipt_key, subtask_id="s4"),
+            replace(receipt_key, occurrence="1:2"),
+            replace(receipt_key, arguments_hash="forged"),
+            replace(receipt_key, approval_id="other"),
+        ):
+            assert not executor.confirms_delivery(mismatch, result)
+        assert not executor.confirms_delivery(
+            receipt_key, result.model_copy(update={"path": "outbox/other.json"})
+        )
         assert json.loads((workspace / result.path).read_text(encoding="utf-8")) == arguments
         assert len(list((workspace / "outbox").glob("*.json"))) == 1
         assert (await executor.invoke(WRITER, "read_file", {"path": result.path})).content

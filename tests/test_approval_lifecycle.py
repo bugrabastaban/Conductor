@@ -334,7 +334,9 @@ DELIVERY_GOAL = "Write a maintenance summary and email it to the operations team
 DELIVERY_CONFIRMATION = "The authorized simulated email was prepared."
 
 
-def delivery_plan(*, report_write=True, combined=False, ambiguous=False, submitted=False):
+def delivery_plan(
+    *, report_write=True, combined=False, ambiguous=False, submitted=False, qualified=False
+):
     writer = sub(1, tools=["write_file"] if report_write else [])
     delivery = sub(2, deps=[1], tools=["send_email", "write_file"] if combined else ["send_email"])
     delivery["inputs"].append("s1")
@@ -344,6 +346,10 @@ def delivery_plan(*, report_write=True, combined=False, ambiguous=False, submitt
         if submitted
         else "Confirmation that the email containing the summary has been sent to ops@example.test."
     )
+    if qualified:
+        delivery["expected_output"] = (
+            "Confirmation that the recommendation email has been sent to ops@example.test."
+        )
     if ambiguous:
         delivery["description"] += " Write a new report."
     return draft(writer, delivery, goal=DELIVERY_GOAL)
@@ -429,7 +435,7 @@ def test_separate_delivery_retries_then_resumes_with_false_email_only(tmp_path, 
         assert outcome.review.verdict == "accept" and outcome.attempt == 2
         assert outcome.delivery_report_hash == sha256(original).hexdigest()
         review = json.loads(fake.requests[-1].messages[1].content.split("\n")[1])
-        assert any(e["output"] == events[-1].output for e in review["observations"])
+        assert any(e["output"] == events[-1].output for e in review["current_observations"])
 
 
 @pytest.mark.parametrize(
@@ -442,9 +448,17 @@ def test_separate_delivery_refuses_unverified_upstream_report(tmp_path, report_s
         steps.append(write("Maintenance summary"))
     assessment = rejected() if report_state == "rejected" else accepted()
     steps.extend([finish(), assessment, tool("send_email", **EMAIL)])
-    app, _ = app_for(tmp_path, steps, max_review_cycles=0)
+    app, _ = app_for(tmp_path, steps, max_review_cycles=0, max_subtask_retries=0)
     with TestClient(app) as client:
         key = submit_delivery(client)
+        if missing:
+            (failure,) = pending(client, key)
+            assert failure["trigger"] == "repeated_subtask_failure"
+            assert failure["reasoning"] == "Execution attempts exhausted (report_write_missing)."
+            assert failure["subtask_id"] == "s1"
+            assert not app.state.task_service.tasks.tool_events(key)
+            assert not list((tmp_path / "workspace" / "outbox").glob("*.json"))
+            return
         if report_state == "rejected":
             (override,) = pending(client, key)
             assert override["trigger"] == "low_review_score"
