@@ -80,12 +80,17 @@ class TaskWorkspace(Workspace):
             if draft is None or not content.strip():
                 raise ToolFailure("invalid_report", "A non-empty report requires a Writer attempt.")
             path = draft
-            content = EMAIL.sub(lambda m: f"{m[1] or ''}***@{m[2]}", content)
-            content = (
-                content.rstrip()
-                + f"\n\n<!-- Conductor prompt versions: researcher: {RESEARCHER_PROMPT_VERSION}; supervisor, analyst, writer, reviewer: v1 -->\n"
-            )
+            content = report_content(content)
         written = super().write(path, content, check)
         if relative == "report.md":
             self._receipt.set(sha256(content.encode("utf-8")).hexdigest())
         return written
+
+
+def report_content(content: str) -> str:
+    content = EMAIL.sub(lambda m: f"{m[1] or ''}***@{m[2]}", content)
+    content = (
+        content.rstrip()
+        + f"\n\n<!-- Conductor prompt versions: researcher: {RESEARCHER_PROMPT_VERSION}; supervisor, analyst, writer, reviewer: v1 -->\n"
+    )
+    return content

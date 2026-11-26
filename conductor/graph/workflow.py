@@ -50,6 +50,22 @@ def usage_summary(usages: Sequence[Usage], warnings: list[str]) -> State:
     return {"totals": totals, "warnings": warnings}
 
 
+def latest_outcomes(state: State) -> dict[str, Outcome]:
+    outcomes: dict[str, Outcome] = {}
+    for key, record in sorted(
+        state.get("history", {}).items(),
+        key=lambda item: (
+            item[1].attempt,
+            item[0].endswith(":human"),
+            item[0].endswith(":review"),
+            int(item[0].split(":")[2]) if len(item[0].split(":")) == 4 else 0,
+            item[0].endswith(":work"),
+        ),
+    ):
+        outcomes[key.split(":")[0]] = record
+    return outcomes
+
+
 async def run_graph(
     task_id: str,
     goal: str,
@@ -100,18 +116,7 @@ async def run_graph(
 
     async def execute(state: State) -> State:
         loop.check()
-        outcomes: dict[str, Outcome] = {}
-        for key, record in sorted(
-            state["history"].items(),
-            key=lambda item: (
-                item[1].attempt,
-                item[0].endswith(":human"),
-                item[0].endswith(":review"),
-                int(item[0].split(":")[2]) if len(item[0].split(":")) == 4 else 0,
-                item[0].endswith(":work"),
-            ),
-        ):
-            outcomes[key.split(":")[0]] = record
+        outcomes = latest_outcomes(state)
         state = {**state, "outcomes": outcomes}
         done = {key for key, item in outcomes.items() if item.status == SubtaskStatus.DONE}
         ready = [

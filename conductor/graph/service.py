@@ -16,9 +16,10 @@ from conductor.agents.supervisor import Supervisor
 from conductor.config.settings import Settings
 from conductor.db.approvals import Approvals, Intent
 from conductor.db.tasks import Tasks
+from conductor.graph.decisions import requests
 from conductor.graph.report import TaskWorkspace
-from conductor.graph.state import State
-from conductor.graph.workflow import run_graph, summarize, usage_summary
+from conductor.graph.state import State, Usage
+from conductor.graph.workflow import latest_outcomes, run_graph, summarize, usage_summary
 from conductor.llm.base import LLMProvider
 from conductor.llm.live import LiveCalls, ReplayMiss, RetryExhausted
 from conductor.schemas import ApprovalTrigger, Task, TaskCreate
@@ -48,8 +49,15 @@ class TaskService:
             if cp is None:
                 continue
             values = cp.checkpoint["channel_values"]
-            if values.get("intents") or any(
-                a.level != "notify" for a in self.approvals.find(task_id=key)
+            checkpoint_state = cast(State, values)
+            proposed = bool(
+                values.get("plan")
+                and requests({**checkpoint_state, "outcomes": latest_outcomes(checkpoint_state)})
+            )
+            if (
+                proposed
+                or values.get("intents")
+                or any(a.level != "notify" for a in self.approvals.find(task_id=key))
             ):
                 # A durable approval barrier stops the active clock at its checkpoint.
                 interrupted = any(
@@ -126,6 +134,7 @@ class TaskService:
         closed = False
         meters: dict[str, Meter] = {}
         latest: State = {}
+        previous_usage = Usage()
 
         def check() -> None:
             if closed or self.closing:
@@ -167,6 +176,7 @@ class TaskService:
             snapshot = await self.saver.aget_tuple({"configurable": {"thread_id": task.id}})
             if snapshot is not None:
                 latest = cast(State, snapshot.checkpoint["channel_values"])
+                previous_usage = summarize(latest)["totals"]
                 if latest.get("intents") and any(
                     channel == "__interrupt__" for _, channel, _ in snapshot.pending_writes or ()
                 ):
@@ -211,7 +221,7 @@ class TaskService:
         finally:
             closed = True
         if "totals" not in state:
-            usages = [meter.usage for meter in meters.values()]
+            usages = [previous_usage, *(meter.usage for meter in meters.values())]
             warnings = [
                 w for result in latest.get("outcomes", {}).values() for w in result.warnings
             ]

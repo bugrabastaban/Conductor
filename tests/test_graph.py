@@ -9,12 +9,14 @@ from test_reviewer import assessment
 from conductor.agents.specialists import SpecialistLoop
 from conductor.agents.supervisor import Supervisor
 from conductor.config.settings import Settings
+from conductor.db.approvals import Intent
 from conductor.graph.report import TaskWorkspace
 from conductor.graph.state import checkpoint_serializer, merge_results
 from conductor.graph.workflow import run_graph, summarize
 from conductor.llm.base import FakeLLM, LLMResponse
 from conductor.llm.live import LiveCalls
 from conductor.runtime import FixedClock, FixedIdGenerator
+from conductor.schemas import Approval, ApprovalContext
 from conductor.tools.builtins import make_tool_executor
 from conductor.trace.recorder import InMemoryTraceRecorder
 
@@ -87,6 +89,35 @@ class Harness:
         self.root = root
         self.saver = InMemorySaver(serde=checkpoint_serializer())
         self.persist = lambda state: None
+        self.decisions = {}
+
+    def for_subtask(self, task_id, subtask_id):
+        return [
+            a
+            for a in self.decisions.values()
+            if a.task_id == task_id and a.subtask_id == subtask_id
+        ]
+
+    async def decide(self, paused, decision, payload=None):
+        (raw,) = paused["intents"]
+        i = Intent.model_validate(raw)
+        self.decisions[i.id] = Approval(
+            id=i.id,
+            task_id=i.task_id,
+            subtask_id=i.subtask_id,
+            trigger=i.trigger,
+            level="approve_plan" if i.trigger == "low_plan_confidence" else "approve_action",
+            status="resolved",
+            decision=decision,
+            payload=payload,
+            context=ApprovalContext(goal=paused["goal"], step=i.occurrence),
+            proposed_action=i.proposal,
+            reasoning=i.reasoning,
+            related_memories=[],
+            created_at=self.clock.now(),
+            resolved_at=self.clock.now(),
+        )
+        return await self.run(read_decision=self.decisions.__getitem__, resume=True)
 
     async def run(self, key="task", goal=GOAL, *, read_decision=None, resume=False):
         root = self.root / key
@@ -98,6 +129,7 @@ class Harness:
             self.clock,
             self.ids,
             workspace=workspace,
+            approvals=self,
             fault=self.config.fault_injection,
         )
         supervisor = Supervisor(self.calls, "gemini", self.config.llm_model, lambda: self.fake)
@@ -146,19 +178,20 @@ def test_demo_fixture_report_email_and_usage(tmp_path, attempted):
     scripts.append(finish())
     h = Harness(tmp_path, scripts)
     state = asyncio.run(h.run())
+    if attempted:
+        assert not list(tmp_path.rglob("outbox"))
+        state = asyncio.run(h.decide(state, "approve"))
     assert state["error"] is None and state["result"] == PUBLISHED
     assert (tmp_path / "task" / "report.md").read_text() == PUBLISHED
-    assert not list(tmp_path.rglob("outbox"))
+    assert bool(list(tmp_path.rglob("outbox"))) == attempted
     assert all(x.status == "done" for x in state["outcomes"].values())
     assert state["outcomes"]["s3"].result.tool_calls_used == 1 + attempted
     events = h.records.events_for("task")
     assert [e.output["result"] for e in events if e.name == "calculator"] == [810, 960, 1260]
     assert [(e.name, e.status) for e in events if e.name == "send_email"] == (
-        [("send_email", "escalated")] if attempted else []
+        [("send_email", "escalated"), ("send_email", "ok")] if attempted else []
     )
-    assert any(
-        ("approval is required" if attempted else "not attempted") in w for w in state["warnings"]
-    )
+    assert any("not attempted" in w for w in state["warnings"]) != attempted
     assert state["totals"].tokens_in == 10 * (len(scripts) + 3)
     assert state["totals"].cost_usd == pytest.approx((len(scripts) + 3) * (3 + 7.5) / 1e6)
 
@@ -175,6 +208,7 @@ def test_skipped_dependency_blocks_report_and_preserves_partial(tmp_path):
         ],
     )
     state = asyncio.run(h.run())
+    state = asyncio.run(h.decide(state, "reject"))
     assert state["error"] == "blocked_dependencies" and state["result"] == PUBLISHED
     assert list(state["outcomes"]) == ["s1", "s2"]
     assert state["outcomes"]["s2"].status == "skipped"
@@ -193,6 +227,7 @@ def test_terminal_email_only_skip_can_deliver_prior_verified_report(tmp_path):
         ],
     )
     state = asyncio.run(h.run())
+    state = asyncio.run(h.decide(state, "reject"))
     assert state["error"] is None and state["result"] == PUBLISHED
     assert state["outcomes"]["s2"].status == "skipped" and state["warnings"]
 
@@ -210,7 +245,10 @@ def test_confidence_threshold(tmp_path, confidence, passes):
         tmp_path, [draft(sub(1), confidence=confidence), write(), finish()], plan_confidence_min=0.6
     )
     state = asyncio.run(h.run())
-    assert state.get("error") == (None if passes else "approval_required")
+    assert state.get("error") is None
+    assert [i["trigger"] for i in state.get("intents", [])] == (
+        [] if passes else ["low_plan_confidence"]
+    )
     assert len(h.fake.requests) == (3 if passes else 1)
     assert bool(h.records.events_for("task")) == passes and state["approvals"] == []
 

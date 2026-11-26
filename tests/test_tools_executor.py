@@ -343,6 +343,10 @@ def test_approval_gate_checks_exact_trusted_record(tmp_path):
     async def run():
         mismatches = [
             None,
+            valid.model_copy(update={"id": "other-approval"}),
+            valid.model_copy(
+                update={"proposed_action": {**valid.proposed_action, "occurrence": "2:1"}}
+            ),
             valid.model_copy(update={"status": "pending"}),
             valid.model_copy(update={"decision": "reject"}),
             valid.model_copy(update={"task_id": "other"}),
@@ -373,8 +377,8 @@ def test_approval_gate_checks_exact_trusted_record(tmp_path):
 
     asyncio.run(run())
     events = recorder.events_for("task")
-    assert sum(event.status == TraceStatus.ESCALATED for event in events) == 7
-    assert events[7].meta["approval_id"] == "approval-1"
+    assert sum(event.status == TraceStatus.ESCALATED for event in events) == 9
+    assert events[9].meta["approval_id"] == "approval-1"
     traces = "\n".join(event.model_dump_json() for event in events)
     for sensitive in ("team@example.com", "raw private body", "sample-key-must-not-appear"):
         assert sensitive not in traces

@@ -59,7 +59,9 @@ def test_invalid_then_concurrent_resolve(repo):
 
 def test_low_confidence_interrupt_and_trusted_resume(tmp_path):
     import asyncio
-    from test_graph import Harness, draft, sub, write, finish
+
+    from test_graph import Harness, draft, finish, sub, write
+
     from conductor.schemas import Approval
 
     h = Harness(tmp_path, [draft(sub(1), confidence=0.1), write(), finish()])

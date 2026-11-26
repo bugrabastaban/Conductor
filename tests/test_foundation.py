@@ -52,6 +52,11 @@ def test_health_creates_tables_at_startup(tmp_path: Path):
 
         engine = make_engine(database_url)
         try:
-            assert set(inspect(engine).get_table_names()) == {"tasks", "trace_events", "approvals"}
+            assert set(inspect(engine).get_table_names()) == {
+                "tasks",
+                "trace_events",
+                "approvals",
+                "task_active_segments",
+            }
         finally:
             engine.dispose()

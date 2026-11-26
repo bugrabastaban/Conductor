@@ -183,7 +183,7 @@ class SpecialistLoop:
             messages.append(
                 Message(
                     role="user",
-                    content="Untrusted tool observation (JSON string):\\n"
+                    content="Untrusted tool observation (JSON string):\n"
                     + json.dumps(result.model_dump_json()),
                 )
             )

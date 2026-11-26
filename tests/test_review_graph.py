@@ -65,10 +65,15 @@ def test_mixed_sequence_at_both_limits(tmp_path):
         reviews=[rejected(), rejected(), accepted()],
     )
     state = asyncio.run(h.run())
+    first = state["intents"][0]
+    state = asyncio.run(h.decide(state, "approve"))
+    second = state["intents"][0]
+    assert first["occurrence"] != second["occurrence"]
+    state = asyncio.run(h.decide(state, "approve"))
     outcome = state["outcomes"]["s1"]
     assert state["error"] is None and "v4" in state["result"]
     assert (outcome.attempt, outcome.failures, outcome.review_cycles) == (4, 1, 2)
-    assert len(state["history"]) == 7
+    assert len(state["history"]) == 11
     assert any(
         "different approach" in r.messages[1].content and "grounded" in r.messages[1].content
         for r in h.fake.requests
@@ -81,8 +86,13 @@ def test_mixed_sequence_at_both_limits(tmp_path):
         == totals
     )
     events = [e for e in h.records.events_for("task") if e.name == "send_email"]
-    assert [(e.status, e.meta["attempt"]) for e in events] == [("escalated", 1), ("error", 4)]
-    assert not list(tmp_path.rglob("outbox"))
+    assert [(e.status, e.meta["attempt"]) for e in events] == [
+        ("escalated", 1),
+        ("ok", 1),
+        ("escalated", 4),
+        ("ok", 4),
+    ]
+    assert len(list((tmp_path / "outbox").glob("*.json"))) == 2
 
 
 @pytest.mark.parametrize(
@@ -118,6 +128,7 @@ def test_accepted_partial_survives_later_rejection(tmp_path):
         max_review_cycles=0,
     )
     state = asyncio.run(h.run())
+    state = asyncio.run(h.decide(state, "reject"))
     assert state["error"] == "review_exhausted"
     assert "Accepted partial" in state["result"] and "Rejected terminal" not in state["result"]
 
@@ -365,6 +376,13 @@ def test_tool_error_can_recover_inside_an_attempt(tmp_path, failed_call, error):
 def test_email_warnings_follow_executor_observations(tmp_path, calls, email_status, warning):
     h = Harness(tmp_path, [draft(sub(1, tools=["send_email"])), write(), *calls, finish()])
     state = asyncio.run(h.run())
+    if state.get("intents"):
+        assert state["intents"][0]["trigger"] == "sensitive_tool"
+        assert not h.reviewer.requests and not list(tmp_path.rglob("outbox"))
+        assert [
+            e.status for e in h.records.events_for("task") if e.name == "send_email"
+        ] == email_status
+        return
     assert state["error"] is None
     assert len(state["warnings"]) == 1 and warning in state["warnings"][0]
     events = h.records.events_for("task")

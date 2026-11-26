@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from conductor.agents.plan_validation import validate_plan
 from conductor.db.models import ApprovalRow, TaskRow, TraceEventRow
 from conductor.db.tasks import Tasks
+from conductor.graph.report import report_content
 from conductor.graph.state import State
 from conductor.schemas import (
     Approval,
@@ -19,6 +20,7 @@ from conductor.schemas import (
     ApprovalDecision,
     ApprovalStatus,
     ApprovalTrigger,
+    Memory,
     Schema,
 )
 from conductor.tools.schemas import SendEmailInput
@@ -119,7 +121,13 @@ class Approvals:
         )
         session.flush()
 
-    def create(self, session: Session, intent: Intent, context: ApprovalContext) -> None:
+    def create(
+        self,
+        session: Session,
+        intent: Intent,
+        context: ApprovalContext,
+        related: list[Memory] | None = None,
+    ) -> None:
         if session.get(ApprovalRow, intent.id) is not None:
             return
         notify = intent.trigger == "budget_exceeded"
@@ -140,7 +148,7 @@ class Approvals:
             context=context.model_dump(mode="json"),
             proposed_action=intent.proposal,
             reasoning=intent.reasoning,
-            related_memories=[],
+            related_memories=[m.model_dump(mode="json") for m in related or ()],
         )
         session.add(row)
         self._event(session, row, "approval_requested")
@@ -154,6 +162,12 @@ class Approvals:
             assert row is not None
             for raw in state["intents"]:
                 intent = Intent.model_validate(raw)
+                subtask = (
+                    next((s for s in state["plan"].subtasks if s.id == intent.subtask_id), None)
+                    if state.get("plan")
+                    else None
+                )
+                outcome = state.get("outcomes", {}).get(intent.subtask_id or "")
                 context = ApprovalContext(
                     goal=state["goal"],
                     plan=state.get("plan"),
@@ -166,9 +180,20 @@ class Approvals:
                         "subtask_id": intent.subtask_id,
                         "occurrence": intent.occurrence,
                         "trigger": intent.trigger,
+                        "subtask": subtask.model_dump(mode="json") if subtask else None,
+                        "attempt": outcome.attempt if outcome else None,
+                        "review": outcome.review.model_dump(mode="json")
+                        if outcome and outcome.review
+                        else None,
+                        "evidence": [entry for entry in outcome.evidence] if outcome else [],
                     },
                 )
-                self.create(session, intent, context)
+                self.create(
+                    session,
+                    intent,
+                    context,
+                    [m for m in state.get("memories", []) if isinstance(m, Memory)],
+                )
             if waiting:
                 pending = session.scalar(
                     select(ApprovalRow.id)
@@ -194,6 +219,8 @@ class Approvals:
                     payload = plan.model_dump(mode="json")
                 elif row.trigger == "sensitive_tool":
                     payload = SendEmailInput.model_validate(payload).model_dump(mode="json")
+                    if len(json.dumps(payload, ensure_ascii=False).encode()) > MAX_FILE_BYTES:
+                        raise ValueError
                 elif (
                     not isinstance(payload, str)
                     or not payload.strip()
@@ -201,6 +228,17 @@ class Approvals:
                     > (2000 if row.trigger == "repeated_subtask_failure" else MAX_FILE_BYTES)
                 ):
                     raise ValueError
+                elif row.trigger == "low_review_score" and isinstance(payload, str):
+                    plan = ApprovalContext.model_validate(row.context).plan
+                    if (
+                        plan
+                        and any(
+                            sub.id == row.subtask_id and sub.specialist == "writer"
+                            for sub in plan.subtasks
+                        )
+                        and len(report_content(payload).encode()) > MAX_FILE_BYTES
+                    ):
+                        raise ValueError
             elif payload is not None:
                 raise ValueError
             # Lock the parent to serialize resolution of distinct siblings as well.

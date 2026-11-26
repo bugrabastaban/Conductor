@@ -6,6 +6,7 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from pydantic import BaseModel, Field, JsonValue
 
 from conductor.schemas import (
+    Memory,
     MemorySeed,
     Plan,
     Review,
@@ -66,7 +67,7 @@ def merge_results(left: dict[str, Outcome], right: dict[str, Outcome]) -> dict[s
 class State(TypedDict, total=False):
     task_id: str
     goal: str
-    memories: list[MemorySeed]
+    memories: list[MemorySeed | Memory]
     intents: list[dict[str, JsonValue]]
     grants: list[str]
     rejected: bool
@@ -112,6 +113,7 @@ def checkpoint_serializer() -> JsonPlusSerializer:
         SubtaskStatus,
         Specialist,
         MemorySeed,
+        Memory,
         Review,
         ReviewCriteria,
         ReviewCriterion,

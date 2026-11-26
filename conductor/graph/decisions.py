@@ -67,6 +67,8 @@ def apply_decisions(
     for raw in state["intents"]:
         intent = Intent.model_validate(raw)
         record = read(intent.id)
+        if record.id != intent.id:
+            raise ValueError("Incorrect approval record")
         if (record.task_id, record.subtask_id, record.trigger, record.status) != (
             intent.task_id,
             intent.subtask_id,
@@ -115,17 +117,21 @@ def apply_decisions(
                 item.error = None
         elif not reject:
             item.error = None
-            text = cast(str, record.payload) if modify else item.result.output
+            text = cast(str, record.payload if modify else record.proposed_action)
             try:
-                if modify and sub.specialist == "writer":
+                requires_report = sub.specialist == "writer" and (
+                    bool(item.report_hash)
+                    or "tool:write_file" in sub.inputs
+                    or not any(key in s.depends_on for s in plan.subtasks)
+                    and item.email_invocation != "executed"
+                )
+                if modify and requires_report:
                     with workspace.attempt(key, item.attempt, human=True):
                         workspace.write("report.md", text, workspace.check)
                         item.report_hash = workspace.report_receipt
                 if item.report_hash:
                     workspace.publish(key, item.attempt, item.report_hash, human=modify)
-                elif sub.specialist == "writer" and not any(
-                    key in s.depends_on for s in plan.subtasks
-                ):
+                elif requires_report:
                     raise ToolFailure("report_unverified", "Missing verified report.")
             except ToolFailure:
                 item.error = "report_unverified"
