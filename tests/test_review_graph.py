@@ -337,7 +337,10 @@ def test_blocked_writer_cannot_publish_a_successfully_written_draft(tmp_path):
     "failed_call,error",
     [
         (tool("read_file", path="missing.md"), "file_not_found"),
-        (tool("send_email", **EMAIL), "forbidden_tool"),
+        (
+            response({"decision": {"name": "send_email", "arguments_json": json.dumps(EMAIL)}}),
+            "forbidden_tool",
+        ),
     ],
 )
 def test_tool_error_can_recover_inside_an_attempt(tmp_path, failed_call, error):

@@ -6,7 +6,7 @@ from contextvars import ContextVar
 from hashlib import sha256
 from pathlib import Path
 
-from conductor.agents import RESEARCHER_PROMPT_VERSION
+from conductor.agents import RESEARCHER_PROMPT_VERSION, WRITER_PROMPT_VERSION
 from conductor.tools.schemas import ToolFailure
 from conductor.tools.workspace import Workspace, _components
 from conductor.trace.redaction import EMAIL
@@ -18,14 +18,24 @@ class TaskWorkspace(Workspace):
         self.check = check
         self._receipt: ContextVar[str | None] = ContextVar("report_write_receipt", default=None)
         self._draft: ContextVar[str | None] = ContextVar("writer_draft", default=None)
+        self._writer_version = ContextVar("writer_version", default=WRITER_PROMPT_VERSION)
 
     @contextmanager
-    def attempt(self, subtask: str, number: int, *, human: bool = False) -> Iterator[None]:
+    def attempt(
+        self,
+        subtask: str,
+        number: int,
+        *,
+        human: bool = False,
+        writer_version: str = WRITER_PROMPT_VERSION,
+    ) -> Iterator[None]:
         token = self._draft.set(f"drafts/{subtask}-{number}{'-human' if human else ''}.md")
         receipt = self._receipt.set(None)
+        version = self._writer_version.set(writer_version)
         try:
             yield
         finally:
+            self._writer_version.reset(version)
             self._receipt.reset(receipt)
             self._draft.reset(token)
 
@@ -87,17 +97,21 @@ class TaskWorkspace(Workspace):
             if draft is None or not content.strip():
                 raise ToolFailure("invalid_report", "A non-empty report requires a Writer attempt.")
             path = draft
-            content = report_content(content)
+            content = report_content(content, self._writer_version.get())
         written = super().write(path, content, check)
         if relative == "report.md":
             self._receipt.set(sha256(content.encode("utf-8")).hexdigest())
         return written
 
 
-def report_content(content: str) -> str:
+def report_content(content: str, writer_version: str = WRITER_PROMPT_VERSION) -> str:
     content = EMAIL.sub(lambda m: f"{m[1] or ''}***@{m[2]}", content)
-    content = (
-        content.rstrip()
-        + f"\n\n<!-- Conductor prompt versions: researcher: {RESEARCHER_PROMPT_VERSION}; supervisor, analyst, writer, reviewer: v1 -->\n"
+    versions = (
+        "supervisor, analyst, writer, reviewer: v1"
+        if writer_version == "v1"
+        else f"writer: {writer_version}; supervisor, analyst, reviewer: v1"
     )
-    return content
+    return (
+        content.rstrip()
+        + f"\n\n<!-- Conductor prompt versions: researcher: {RESEARCHER_PROMPT_VERSION}; {versions} -->\n"
+    )

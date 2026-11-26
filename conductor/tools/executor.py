@@ -130,6 +130,7 @@ class ToolExecutor:
         within_loop_budget: bool = True,
         observe: Callable[[TraceEvent], None] | None = None,
         previously_gated: bool = False,
+        argument_error: ToolError | None = None,
     ) -> BaseModel:
         started = self._time()
         entry = self.registry._get(name)
@@ -148,6 +149,8 @@ class ToolExecutor:
             metadata = entry.metadata
             if context.specialist not in metadata.allowed_specialists:
                 raise ToolFailure("forbidden_tool", "Specialist is not allowed to call this tool.")
+            if argument_error is not None:
+                raise ToolFailure("invalid_input", argument_error.message)
             try:
                 validated = metadata.input_schema.model_validate(arguments)
             except ValidationError:

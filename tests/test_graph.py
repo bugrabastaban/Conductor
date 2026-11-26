@@ -24,7 +24,7 @@ GOAL = "Compare the three cloud plans and email the recommendation."
 REPORT = "# Recommendation\nChoose Boreal for the lowest annual cost, $810."
 PUBLISHED = (
     REPORT
-    + "\n\n<!-- Conductor prompt versions: researcher: v2; supervisor, analyst, writer, reviewer: v1 -->\n"
+    + "\n\n<!-- Conductor prompt versions: researcher: v2; writer: v2; supervisor, analyst, reviewer: v1 -->\n"
 )
 EMAIL = {"to": "team@example.com", "subject": "Report", "body": "See the report."}
 
@@ -54,6 +54,8 @@ def accepted():
 
 
 def tool(name, **args):
+    if name == "send_email":
+        return response({"decision": {"name": name, "arguments": args}})
     return response({"decision": {"name": name, "arguments_json": json.dumps(args)}})
 
 

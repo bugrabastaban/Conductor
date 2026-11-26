@@ -25,6 +25,7 @@ from conductor.schemas import (
 )
 from conductor.tools.schemas import SendEmailInput
 from conductor.tools.workspace import MAX_FILE_BYTES
+from conductor.trace.redaction import safe_trace
 
 
 class Resolution(Schema):
@@ -168,6 +169,21 @@ class Approvals:
                     else None
                 )
                 outcome = state.get("outcomes", {}).get(intent.subtask_id or "")
+                extra: dict[str, JsonValue] = {}
+                if intent.trigger == ApprovalTrigger.REPEATED_SUBTASK_FAILURE and outcome:
+                    history = [
+                        entry
+                        for work_key, record in state.get("history", {}).items()
+                        if work_key.startswith(f"{intent.subtask_id}:")
+                        and work_key.endswith(":work")
+                        and record.attempt < outcome.attempt
+                        for entry in record.evidence
+                    ]
+                    extra["prior_evidence"] = [
+                        safe_trace({**entry, "input": None}) for entry in history[-12:]
+                    ]
+                if intent.trigger == ApprovalTrigger.LOW_REVIEW_SCORE:
+                    extra["writer_prompt_version"] = state.get("writer_prompt_version", "v1")
                 context = ApprovalContext(
                     goal=state["goal"],
                     plan=state.get("plan"),
@@ -186,6 +202,7 @@ class Approvals:
                         if outcome and outcome.review
                         else None,
                         "evidence": [entry for entry in outcome.evidence] if outcome else [],
+                        **extra,
                     },
                 )
                 self.create(
@@ -229,14 +246,21 @@ class Approvals:
                 ):
                     raise ValueError
                 elif row.trigger == "low_review_score" and isinstance(payload, str):
-                    plan = ApprovalContext.model_validate(row.context).plan
+                    context = ApprovalContext.model_validate(row.context)
+                    plan = context.plan
+                    version = (
+                        "v2"
+                        if isinstance(context.step, dict)
+                        and context.step.get("writer_prompt_version") == "v2"
+                        else "v1"
+                    )
                     if (
                         plan
                         and any(
                             sub.id == row.subtask_id and sub.specialist == "writer"
                             for sub in plan.subtasks
                         )
-                        and len(report_content(payload).encode()) > MAX_FILE_BYTES
+                        and len(report_content(payload, version).encode()) > MAX_FILE_BYTES
                     ):
                         raise ValueError
             elif payload is not None:

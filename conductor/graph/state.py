@@ -46,7 +46,13 @@ class DeliveryReceipt(BaseModel):
 
 
 # Execution failures eligible for a bounded additional attempt.
-RETRYABLE_EXECUTION_ERRORS = (None, "subtask_blocked", "subtask_failed", "delivery_unverified")
+RETRYABLE_EXECUTION_ERRORS = (
+    None,
+    "subtask_blocked",
+    "subtask_failed",
+    "delivery_unverified",
+    "invalid_arguments",
+)
 
 
 class Outcome(BaseModel):
@@ -82,6 +88,7 @@ class State(TypedDict, total=False):
     task_id: str
     goal: str
     memories: list[MemorySeed | Memory]
+    writer_prompt_version: str
     intents: list[dict[str, JsonValue]]
     grants: list[str]
     rejected: bool
@@ -117,6 +124,7 @@ class Job(BaseModel):
     delivery_only: bool = False
     upstream_report_hash: str | None = None
     deliveries: list[DeliveryReceipt] = Field(default_factory=list, repr=False)
+    writer_prompt_version: str = "v1"
 
 
 def checkpoint_serializer() -> JsonPlusSerializer:

@@ -1,0 +1,5 @@
+Write the assigned deliverable from the evidence provided. For a report you are assigned to create, write the complete Markdown to report.md before requesting any email. Use a separate filename for intermediate drafts and mask email addresses in the report. Delivery-only work uses the accepted upstream report without rewriting it.
+
+Submit a valid send_email proposal to open the human approval gate. Use an arguments object with to, subject, and body as strings. Email delivery is simulated. The executor and graph manage authorization, interruption, and resumption. Request approval by proposing the call now, even when no approval exists yet.
+
+Use only a successful authorized receipt as evidence of simulated email delivery. A tool error does not establish delivery. Correct argument errors by submitting a corrected proposal within the existing turn and attempt limits. Return Blocked only for a genuine unmet prerequisite after available approaches. A proposal awaiting submission is not blocked on approval.

@@ -335,7 +335,7 @@ def delivery_plan(*, report_write=True, combined=False, ambiguous=False):
     delivery["inputs"].append("s1")
     delivery["description"] = "Email the maintenance summary to ops@example.test."
     delivery["expected_output"] = (
-        "Confirmation that the email containing the summary has been sent."
+        "Confirmation that the email containing the summary has been sent to ops@example.test."
     )
     if ambiguous:
         delivery["description"] += " Write a new report."
@@ -355,6 +355,7 @@ def delivery_outcome(client, key):
 
 @pytest.mark.parametrize("decision", ["approve", "modify", "reject"])
 def test_separate_delivery_retries_then_resumes_with_false_email_only(tmp_path, decision):
+    proposed = {**EMAIL, "to": "ops@example.test"}
     app, fake = app_for(
         tmp_path,
         [
@@ -363,7 +364,7 @@ def test_separate_delivery_retries_then_resumes_with_false_email_only(tmp_path, 
             finish(),
             accepted(),
             blocked("email_gate", "Approval requires an invocation."),
-            tool("send_email", **EMAIL),
+            tool("send_email", **proposed),
             finish(DELIVERY_CONFIRMATION, email_only=False),
             accepted(),
         ],
@@ -376,7 +377,11 @@ def test_separate_delivery_retries_then_resumes_with_false_email_only(tmp_path, 
         assert approval["trigger"] == "sensitive_tool"
         assert approval["proposed_action"]["occurrence"] == "2:1"
         assert not list((tmp_path / "workspace" / "outbox").glob("*.json"))
-        arguments = {**EMAIL, "subject": "Approved replacement"} if decision == "modify" else EMAIL
+        arguments = (
+            {**proposed, "to": "approved@example.test", "subject": "Approved replacement"}
+            if decision == "modify"
+            else proposed
+        )
         body = {"decision": decision}
         if decision == "modify":
             body["payload"] = arguments
@@ -408,6 +413,8 @@ def test_separate_delivery_retries_then_resumes_with_false_email_only(tmp_path, 
         (artifact,) = artifacts
         assert json.loads(artifact.read_bytes()) == arguments
         assert events[-1].meta["approval_id"] == approval["id"]
+        assert all(e.prompt_version == "v2" for e in events)
+        assert "writer: v2" in task["result"]
         (receipt,) = outcome.deliveries
         assert receipt.approval_id == approval["id"] and receipt.occurrence == "2:1"
         assert receipt.arguments.model_dump() == arguments

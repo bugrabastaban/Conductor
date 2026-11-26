@@ -127,7 +127,12 @@ def apply_decisions(
                 if item.delivery_report_hash:
                     workspace.verified_report(item.delivery_report_hash)
                 if modify and requires_report:
-                    with workspace.attempt(key, item.attempt, human=True):
+                    with workspace.attempt(
+                        key,
+                        item.attempt,
+                        human=True,
+                        writer_version=state.get("writer_prompt_version", "v1"),
+                    ):
                         workspace.write("report.md", text, workspace.check)
                         item.report_hash = workspace.report_receipt
                 if item.report_hash:

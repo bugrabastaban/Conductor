@@ -9,6 +9,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, Send, interrupt
 
+from conductor.agents import WRITER_PROMPT_VERSION
 from conductor.agents.plan_validation import ready_subtasks, topological_order, validate_plan
 from conductor.agents.reviewer import assess
 from conductor.agents.specialists import Meter, SpecialistLoop
@@ -27,26 +28,30 @@ def is_delivery_only(subtask: Subtask, report_writer: Subtask) -> bool:
     # The plan schema also permits free-form or compound assignments; those keep the
     # ordinary Writer receipt requirement.
     inputs = {part.strip() for part in subtask.inputs}
-    return (
+    if not (
         subtask.specialist == report_writer.specialist == Specialist.WRITER
         and subtask.depends_on == [report_writer.id]
         and {report_writer.id, "tool:send_email"} <= inputs
         and inputs <= {report_writer.id, "tool:send_email", "tool:read_file"}
-        and re.fullmatch(
-            r"email (?:the )?(?:(?!and\b|then\b|or\b)[\w-]+ )+"
-            r"to [\w.+-]+@[\w-]+(?:\.[\w-]+)+\.?",
-            subtask.description,
-            re.IGNORECASE,
-        )
-        is not None
-        and re.fullmatch(
-            r"(?:email delivery confirmation|confirmation of (?:simulated )?email delivery|"
-            r"confirmation that the email(?: (?:containing|with) (?:(?!and\b|then\b|or\b)[\w-]+ )*[\w-]+)?"
-            r" (?:has been|was) (?:sent|prepared|delivered))\.?",
-            subtask.expected_output,
-            re.IGNORECASE,
-        )
-        is not None
+    ):
+        return False
+    address = r"(?P<recipient>[\w.+-]+@[\w-]+(?:\.[\w-]+)+)"
+    assignment = re.fullmatch(
+        r"email (?:the )?(?:(?!and\b|then\b|or\b)[\w-]+ )+to " + address + r"\.?",
+        subtask.description,
+        re.IGNORECASE,
+    )
+    confirmation = re.fullmatch(
+        r"(?:email delivery confirmation|confirmation of (?:simulated )?email delivery|"
+        r"confirmation that the email(?: (?:containing|with) (?:(?!and\b|then\b|or\b)[\w-]+ )*[\w-]+)?"
+        r" (?:has been|was) (?:sent|prepared|delivered)(?: to " + address + r")?)\.?",
+        subtask.expected_output,
+        re.IGNORECASE,
+    )
+    return bool(
+        assignment
+        and confirmation
+        and confirmation.group("recipient") in (None, assignment.group("recipient"))
     )
 
 
@@ -130,7 +135,14 @@ async def run_graph(
         return meter
 
     def intake(state: State) -> State:
-        return {"approvals": [], "memories": [], "claimed": [], "outcomes": {}, "history": {}}
+        return {
+            "approvals": [],
+            "memories": [],
+            "claimed": [],
+            "outcomes": {},
+            "history": {},
+            "writer_prompt_version": WRITER_PROMPT_VERSION,
+        }
 
     async def plan(state: State) -> State:
         meter = new_meter("supervisor")
@@ -229,6 +241,7 @@ async def run_graph(
                         goal=state["goal"],
                         subtask=sub,
                         terminal=sub.id == terminal,
+                        writer_prompt_version=state.get("writer_prompt_version", "v1"),
                         delivery_only=delivery_only,
                         upstream_report_hash=upstream_report_hash,
                         deliveries=prior.deliveries if prior else [],
@@ -263,7 +276,9 @@ async def run_graph(
                 if state.continuation:
                     key += f":{state.continuation.result.tool_calls_used}"
                 key += ":work"
-                with loop.workspace.attempt(state.subtask.id, state.attempt):
+                with loop.workspace.attempt(
+                    state.subtask.id, state.attempt, writer_version=state.writer_prompt_version
+                ):
                     outcome = await loop.run(state, new_meter(key))
                 if outcome.status == SubtaskStatus.DONE:
                     outcome.status = SubtaskStatus.IN_REVIEW
