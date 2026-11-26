@@ -28,6 +28,7 @@ class Usage(BaseModel):
     cached_calls: int = 0
     missing: bool = False
     unknown_price: bool = False
+    estimated: bool = False
 
 
 class SpecialistResult(BaseModel):

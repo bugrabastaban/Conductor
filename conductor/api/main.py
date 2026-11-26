@@ -18,7 +18,9 @@ from sqlalchemy import URL, make_url
 from sqlalchemy.orm import sessionmaker
 from starlette.responses import Response
 
+from conductor.api.analytics import router as analytics_router
 from conductor.api.approvals import router as approval_router
+from conductor.api.events import router as events_router
 from conductor.api.tasks import router
 from conductor.config.providers import make_live_calls, make_llm_provider
 from conductor.config.settings import Settings
@@ -73,7 +75,22 @@ def create_app(
                 calls = make_live_calls(config)
                 application.state.live_calls = calls
                 service = TaskService(
-                    Tasks(sessions, clock or RealClock(), ids or RealIdGenerator()),
+                    Tasks(
+                        sessions,
+                        clock or RealClock(),
+                        ids or RealIdGenerator(),
+                        [
+                            secret.get_secret_value()
+                            for secret in (
+                                config.gemini_api_key,
+                                config.groq_api_key,
+                                config.tavily_api_key,
+                                config.postgres_password,
+                            )
+                            if secret is not None
+                        ]
+                        + ([url.password] if url.password else []),
+                    ),
                     config,
                     calls,
                     factory or (lambda: make_llm_provider(config)),
@@ -93,6 +110,8 @@ def create_app(
     application = FastAPI(title="Conductor", lifespan=lifespan)
     application.include_router(router)
     application.include_router(approval_router)
+    application.include_router(events_router)
+    application.include_router(analytics_router)
 
     @application.exception_handler(RequestValidationError)
     async def safe_validation_error(request: Request, error: RequestValidationError) -> Response:

@@ -34,6 +34,7 @@ from conductor.tools.schemas import (
     ToolFailure,
     WriteFileOutput,
 )
+from conductor.trace.cost import charge
 
 
 class RequestTool(Schema):
@@ -152,8 +153,7 @@ def tool_observation(observation: str) -> Message:
 
 class Meter:
     def __init__(self, model: str) -> None:
-        prices = Path(__file__).parents[1] / "config" / "pricing.json"
-        self.price = json.loads(prices.read_text(encoding="utf-8")).get(model)
+        self.model = model
         self.usage = Usage()
 
     def observe(self, response: TokenUsage | None) -> None:
@@ -163,17 +163,12 @@ class Meter:
         if response.cached:
             self.usage.cached_calls += 1
             return
-        incoming, outgoing = response.tokens_in, response.tokens_out
-        self.usage.missing |= incoming is None or outgoing is None
-        self.usage.tokens_in += incoming or 0
-        self.usage.tokens_out += outgoing or 0
-        if self.price is None:
-            self.usage.unknown_price = True
-        else:
-            self.usage.cost_usd += (
-                (incoming or 0) * self.price["input_usd_per_million"]
-                + (outgoing or 0) * self.price["output_usd_per_million"]
-            ) / 1_000_000
+        costs = charge(self.model, response.tokens_in, response.tokens_out)
+        self.usage.missing |= costs.incomplete
+        self.usage.tokens_in += costs.tokens_in
+        self.usage.tokens_out += costs.tokens_out
+        self.usage.unknown_price |= costs.unknown_model
+        self.usage.cost_usd += costs.cost_usd
 
 
 class SpecialistLoop:

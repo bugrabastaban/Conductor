@@ -24,6 +24,7 @@ from conductor.llm.base import LLMProvider
 from conductor.llm.live import LiveCalls, ReplayMiss, RetryExhausted
 from conductor.schemas import ApprovalTrigger, Task, TaskCreate
 from conductor.tools.builtins import make_tool_executor
+from conductor.trace.context import TaskTrace
 
 
 class TaskService:
@@ -85,7 +86,7 @@ class TaskService:
             task = self.tasks.claim()
             if task is None:
                 break
-            worker = asyncio.create_task(self.run(task))
+            worker = asyncio.create_task(self.run(task), name=task.id)
             self.active.add(worker)
             worker.add_done_callback(self.finished)
 
@@ -118,10 +119,38 @@ class TaskService:
             )
 
     def pause(self, state: State, elapsed: float) -> None:
-        values: State = {**state, **summarize(state)}
+        values = self.measured({**state, **summarize(state)})
         self.tasks.progress(state["task_id"], values, elapsed)
         self.notify_budget(values, elapsed)
         self.approvals.materialize(values, elapsed, waiting=True)
+
+    def measured(self, state: State) -> State:
+        key = state["task_id"]
+        if "totals" not in state or self.tasks.trace.root(key) is None:
+            return state
+        calls = self.tasks.trace.events(key, kind="llm_call")
+        billable = [call for call in calls if call.meta.get("billable") is True]
+        usage = Usage(
+            tokens_in=sum(call.tokens_in for call in billable),
+            tokens_out=sum(call.tokens_out for call in billable),
+            cost_usd=sum(call.cost_usd for call in billable),
+            cached_calls=sum(call.meta.get("cached") is True for call in calls),
+            missing=any(call.meta.get("usage_incomplete") is True for call in calls),
+            unknown_price=any(call.meta.get("unknown_model") is True for call in billable),
+            estimated=any(call.meta.get("tokens_estimated") is True for call in billable),
+        )
+        usage_warnings = (
+            "Provider usage unavailable",
+            "Model price unavailable",
+            "Token counts include deterministic estimates",
+        )
+        warnings = [
+            warning
+            for warning in state.get("warnings", [])
+            if not warning.startswith(usage_warnings)
+            and not warning.endswith("cached LLM response(s) excluded from live usage.")
+        ]
+        return {**state, **usage_summary([usage], warnings)}
 
     async def run(self, task: Task) -> None:
         started = self.time()
@@ -145,9 +174,9 @@ class TaskService:
         def progress(state: State) -> None:
             nonlocal latest
             check()
-            latest = state
-            self.tasks.progress(task.id, state, elapsed())
-            self.notify_budget(state, elapsed())
+            latest = self.measured(state)
+            self.tasks.progress(task.id, latest, elapsed())
+            self.notify_budget(latest, elapsed())
 
         state: State
         retry_error: RetryExhausted | None = None
@@ -201,6 +230,9 @@ class TaskService:
                     meters,
                     read_decision=self.approvals.get,
                     resume=snapshot is not None,
+                    trace=TaskTrace(
+                        self.tasks.trace, task.id, self.tasks.clock, self.tasks.ids, self.time
+                    ),
                 )
                 check()
                 if state.get("intents"):
@@ -227,6 +259,7 @@ class TaskService:
             ]
             warnings.append("Execution stopped early; usage includes only observed responses.")
             state = {**latest, **usage_summary(usages, warnings), **state}
+        state = self.measured({**state, "task_id": task.id})
         self.tasks.progress(task.id, state, elapsed(), final=True)
         self.notify_budget({**state, "task_id": task.id, "goal": task.goal}, elapsed())
         if retry_error is not None:

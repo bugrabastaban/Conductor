@@ -57,6 +57,8 @@ def test_health_creates_tables_at_startup(tmp_path: Path):
                 "trace_events",
                 "approvals",
                 "task_active_segments",
+                "task_events",
+                "event_cursor",
             }
         finally:
             engine.dispose()

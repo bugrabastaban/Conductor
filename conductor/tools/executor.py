@@ -23,6 +23,7 @@ from conductor.tools.approval import (
 )
 from conductor.tools.registry import Execution, Registration, ToolRegistry
 from conductor.tools.schemas import SendEmailInput, SendEmailOutput, ToolError, ToolFailure
+from conductor.trace.context import CURRENT_NODE
 from conductor.trace.recorder import TraceRecorder
 from conductor.trace.redaction import safe_trace
 
@@ -251,6 +252,12 @@ class ToolExecutor:
                 "attempt": context.attempt,
                 "charged": charged,
             }
+            node = CURRENT_NODE.get()
+            parent_id = context.parent_id
+            if node is not None and node.task.task_id == context.task_id:
+                parent_id = node.parent
+                if context.occurrence is not None:
+                    meta["operation"] = f"{node.operation}:tool:{context.occurrence}:{status}"
             fault = context.fault or self._fault
             if (
                 error
@@ -268,7 +275,7 @@ class ToolExecutor:
             event = TraceEvent(
                 id=self._ids.new_id(),
                 task_id=context.task_id,
-                parent_id=context.parent_id,
+                parent_id=parent_id,
                 seq=self._sequence[context.task_id],
                 ts=self._clock.now(),
                 type=TraceType.TOOL_CALL,

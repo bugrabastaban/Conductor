@@ -54,6 +54,27 @@ class TraceEventRow(Base):
     meta: Mapped[dict[str, JsonValue]] = mapped_column(JSON, default=dict)
 
 
+class EventCursorRow(Base):
+    __tablename__ = "event_cursor"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    value: Mapped[int]
+
+
+class TaskEventRow(Base):
+    """Committed stream positions, including status changes outside the trace tree."""
+
+    __tablename__ = "task_events"
+    __table_args__ = (UniqueConstraint("task_id", "operation"),)
+
+    cursor: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str]
+    trace_id: Mapped[str | None] = mapped_column(ForeignKey("trace_events.id"), unique=True)
+    operation: Mapped[str | None]
+    data: Mapped[JsonValue] = mapped_column(JSON)
+
+
 class ApprovalRow(Base):
     __tablename__ = "approvals"
 

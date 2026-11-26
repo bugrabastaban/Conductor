@@ -16,7 +16,17 @@ from typing import Literal, TypeVar
 
 from pydantic import ValidationError
 
-from conductor.llm.base import CallResult, LLMProvider, LLMRequest, LLMResponse, ProviderError
+from conductor.llm.base import (
+    CallResult,
+    LLMProvider,
+    LLMRequest,
+    LLMResponse,
+    ProviderError,
+    StructuredOutputError,
+)
+from conductor.schemas import TraceType
+from conductor.trace.context import CURRENT_NODE
+from conductor.trace.cost import charge
 
 
 class ReplayMiss(LookupError):
@@ -147,13 +157,150 @@ class LiveCalls:
         async def invoke() -> LLMResponse:
             return await factory().generate(request)
 
-        return await self.call(
-            provider,
-            _identity(request),
-            invoke,
-            LLMResponse,
-            validate=lambda response: response.validated(request),
+        identity = _identity(request)
+        node = CURRENT_NODE.get()
+        if node is None:
+            return await self.call(
+                provider,
+                identity,
+                invoke,
+                LLMResponse,
+                validate=lambda response: response.validated(request),
+            )
+        key = f"llm:{node.next_call()}:{_digest(provider, identity)}"
+        prompt = json.dumps(
+            {"messages": identity["messages"], "tools": identity["tools"]}, ensure_ascii=False
         )
+        started = self.clock()
+
+        def observe(result: LLMResponse) -> None:
+            output = {
+                "text": result.text,
+                "tool_calls": [entry.model_dump(mode="json") for entry in result.tool_calls],
+            }
+            costs = charge(
+                request.model,
+                result.tokens_in,
+                result.tokens_out,
+                prompt=prompt,
+                response=result.text or json.dumps(output["tool_calls"]),
+                cached=result.cached,
+            )
+            record = node.emit(
+                TraceType.LLM_CALL,
+                "generate",
+                key,
+                billable=not result.cached,
+                input={"messages": identity["messages"], "tools": identity["tools"]},
+                output=output,
+                latency_ms=0 if result.cached else result.latency_ms,
+                tokens_in=costs.tokens_in,
+                tokens_out=costs.tokens_out,
+                cost_usd=costs.cost_usd,
+                meta={
+                    "model": request.model,
+                    "provider": provider,
+                    "cached": result.cached,
+                    "billable": not result.cached,
+                    "tokens_estimated": costs.estimated,
+                    "usage_incomplete": costs.incomplete,
+                    "unknown_model": costs.unknown_model,
+                },
+            )
+            if costs.unknown_model:
+                node.emit(
+                    TraceType.ERROR,
+                    "unpriced_model",
+                    f"{key}:unpriced:{record}",
+                    status="warning",
+                    meta={"model": request.model, "provider": provider},
+                )
+
+        def retry(attempt: int, status: int, latency: int) -> None:
+            node.emit(
+                TraceType.LLM_CALL,
+                "provider_attempt_failed",
+                f"{key}:http:{attempt}",
+                billable=True,
+                status="error",
+                latency_ms=latency,
+                meta={
+                    "model": request.model,
+                    "provider": provider,
+                    "http_status": status,
+                    "provider_attempt": attempt,
+                    "billable": False,
+                },
+            )
+
+        try:
+            return await self.call(
+                provider,
+                identity,
+                invoke,
+                LLMResponse,
+                validate=lambda response: response.validated(request),
+                observe=observe,
+                on_http_error=retry,
+            )
+        except StructuredOutputError as error:
+            usage = error.usage
+            cached = bool(usage and usage.cached)
+            costs = charge(
+                request.model,
+                usage.tokens_in if usage else None,
+                usage.tokens_out if usage else None,
+                prompt=prompt if usage else None,
+                response=error.received,
+                cached=cached,
+            )
+            record = node.emit(
+                TraceType.LLM_CALL,
+                "invalid_structured_output",
+                key,
+                billable=usage is not None and not cached,
+                status="error",
+                input={"messages": identity["messages"], "tools": identity["tools"]},
+                output={"text": error.received, "code": "invalid_structured_output"},
+                latency_ms=0 if cached else max(0, (self.clock() - started) * 1000),
+                tokens_in=costs.tokens_in,
+                tokens_out=costs.tokens_out,
+                cost_usd=costs.cost_usd,
+                meta={
+                    "model": request.model,
+                    "provider": provider,
+                    "cached": cached,
+                    "billable": usage is not None and not cached,
+                    "tokens_estimated": costs.estimated,
+                    "usage_incomplete": costs.incomplete,
+                    "unknown_model": costs.unknown_model and usage is not None,
+                },
+            )
+            if costs.unknown_model and usage is not None:
+                node.emit(
+                    TraceType.ERROR,
+                    "unpriced_model",
+                    f"{key}:unpriced:{record}",
+                    status="warning",
+                    meta={"model": request.model, "provider": provider},
+                )
+            raise
+        except Exception as error:
+            reason = (
+                "replay_cache_miss"
+                if isinstance(error, ReplayMiss)
+                else "llm_retry_exhausted"
+                if isinstance(error, RetryExhausted)
+                else "llm_call_failed"
+            )
+            node.emit(
+                TraceType.ERROR,
+                reason,
+                f"{key}:error",
+                status="error",
+                meta={"provider": provider, "model": request.model},
+            )
+            raise
 
     async def call(
         self,
@@ -163,6 +310,8 @@ class LiveCalls:
         result_type: type[Result],
         *,
         validate: Callable[[Result], Result] | None = None,
+        observe: Callable[[Result], None] | None = None,
+        on_http_error: Callable[[int, int, int], None] | None = None,
     ) -> Result:
         """Invoke a lazy, single-attempt LLM or search callback on a live cache miss."""
         path = self.cache_dir / (_digest(provider, identity) + ".json")
@@ -176,9 +325,12 @@ class LiveCalls:
                 hit = result_type.model_validate_json(cached)
             except ValidationError:
                 raise ValueError("Invalid provider cache entry") from None
+            hit = hit.model_copy(update={"cached": True})
             if validate is not None:
                 hit = validate(hit)
-            return hit.model_copy(update={"cached": True})
+            if observe is not None:
+                observe(hit)
+            return hit
 
         remaining = self.max_wait
         last_status = None
@@ -190,6 +342,10 @@ class LiveCalls:
                 if validate is not None:
                     response = validate(response)
             except ProviderError as exc:
+                if on_http_error is not None:
+                    on_http_error(
+                        attempt + 1, exc.status, round(max(0, self.clock() - start) * 1000)
+                    )
                 if exc.status != 429 and not 500 <= exc.status < 600:
                     raise
                 last_status = int(exc.status)
@@ -202,6 +358,8 @@ class LiveCalls:
             result = response.model_copy(
                 update={"latency_ms": round((self.clock() - start) * 1000), "cached": False}
             )
+            if observe is not None:
+                observe(result)
             _store(path, result)
             return result
         raise AssertionError("Unreachable attempt count")

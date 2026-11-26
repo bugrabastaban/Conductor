@@ -18,6 +18,7 @@ class StructuredOutputError(ValueError):
         super().__init__("Provider output failed response schema validation")
         self.issues = issues
         self.usage: TokenUsage | None = None
+        self.received: str | None = None
 
     @classmethod
     def from_validation_error(cls, error: ValidationError) -> Self:
@@ -87,6 +88,7 @@ class LLMResponse(TokenUsage):
                 failure.usage = TokenUsage(
                     tokens_in=self.tokens_in, tokens_out=self.tokens_out, cached=self.cached
                 )
+                failure.received = self.text
                 raise failure from None
         return self
 

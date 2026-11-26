@@ -6,7 +6,7 @@ from datetime import UTC
 from typing import Literal
 
 from pydantic import Field, JsonValue
-from sqlalchemy import func, select, update
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from conductor.agents.plan_validation import validate_plan
@@ -22,6 +22,8 @@ from conductor.schemas import (
     ApprovalTrigger,
     Memory,
     Schema,
+    TraceStatus,
+    TraceType,
 )
 from conductor.tools.approval import plan_declares_tool
 from conductor.tools.schemas import SendEmailInput
@@ -99,29 +101,31 @@ class Approvals:
         row: ApprovalRow,
         kind: Literal["approval_requested", "approval_resolved"],
     ) -> None:
-        last = session.scalar(
-            select(func.max(TraceEventRow.seq)).where(TraceEventRow.task_id == row.task_id)
+        trace_type = TraceType(kind)
+        status = TraceStatus.ESCALATED if row.status == "pending" else TraceStatus.OK
+        parent = session.scalar(
+            select(TraceEventRow.id)
+            .where(TraceEventRow.task_id == row.task_id, TraceEventRow.type == "task_created")
+            .order_by(TraceEventRow.seq)
+            .limit(1)
         )
-        session.add(
-            TraceEventRow(
-                id=self.tasks.ids.new_id(),
-                task_id=row.task_id,
-                seq=(last or 0) + 1,
-                ts=self.tasks.clock.now(),
-                type=kind,
-                name=row.trigger,
-                status="escalated" if row.status == "pending" else "ok",
-                input=None,
-                output=None,
+        self.tasks.trace.append(
+            session,
+            self.tasks.event(
+                row.task_id,
+                trace_type,
+                row.trigger,
+                status,
+                parent_id=parent,
                 meta={
                     "approval_id": row.id,
                     "subtask_id": row.subtask_id,
                     "level": row.level,
                     "decision": row.decision,
                 },
-            )
+            ),
+            operation=f"approval:{row.id}:{kind}",
         )
-        session.flush()
 
     def create(
         self,
@@ -130,6 +134,7 @@ class Approvals:
         context: ApprovalContext,
         related: list[Memory] | None = None,
     ) -> None:
+        session.execute(select(TaskRow.id).where(TaskRow.id == intent.task_id).with_for_update())
         if session.get(ApprovalRow, intent.id) is not None:
             return
         if intent.trigger == ApprovalTrigger.SENSITIVE_TOOL and not self._sensitive_eligible(
@@ -241,7 +246,10 @@ class Approvals:
                     .limit(1)
                 )
                 row.duration_ms = elapsed
-                row.status = "awaiting_approval" if pending else "queued"
+                status = "awaiting_approval" if pending else "queued"
+                if row.status != status:
+                    row.status = status
+                    self.tasks.trace.status(session, key, status)
 
     def resolve(self, key: str, body: Resolution) -> Approval:
         with self.tasks.sessions.begin() as session:
@@ -328,9 +336,12 @@ class Approvals:
                 .where(ApprovalRow.task_id == row.task_id, ApprovalRow.status == "pending")
                 .limit(1)
             ):
-                session.execute(
+                queued = session.scalar(
                     update(TaskRow)
                     .where(TaskRow.id == row.task_id, TaskRow.status == "awaiting_approval")
                     .values(status="queued")
+                    .returning(TaskRow.id)
                 )
+                if queued is not None:
+                    self.tasks.trace.status(session, row.task_id, "queued")
             return snapshot(row)

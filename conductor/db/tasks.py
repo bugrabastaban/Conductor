@@ -1,16 +1,18 @@
 """Task lifecycle transactions owned by the single execution service."""
 
 import builtins
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from conductor.db.models import ActiveSegmentRow, TaskRow, TraceEventRow
 from conductor.graph.state import State
 from conductor.runtime import Clock, IdGenerator
-from conductor.schemas import Task, TaskCreate, TaskStatus, TraceEvent
+from conductor.schemas import Task, TaskCreate, TaskStatus, TraceEvent, TraceStatus, TraceType
+from conductor.trace.recorder import DatabaseTraceRecorder, trace_snapshot
 
 
 def snapshot(row: TaskRow) -> Task:
@@ -27,8 +29,45 @@ def snapshot(row: TaskRow) -> Task:
 
 
 class Tasks:
-    def __init__(self, sessions: sessionmaker[Session], clock: Clock, ids: IdGenerator) -> None:
+    def __init__(
+        self,
+        sessions: sessionmaker[Session],
+        clock: Clock,
+        ids: IdGenerator,
+        secrets: Sequence[str] = (),
+    ) -> None:
         self.sessions, self.clock, self.ids = sessions, clock, ids
+        self.trace = DatabaseTraceRecorder(sessions, secrets)
+
+    def event(
+        self,
+        key: str,
+        kind: TraceType,
+        name: str,
+        status: TraceStatus = TraceStatus.OK,
+        *,
+        parent_id: str | None = None,
+        **values: Any,
+    ) -> TraceEvent:
+        data = {
+            "id": self.ids.new_id(),
+            "task_id": key,
+            "seq": 0,
+            "ts": self.clock.now(),
+            "type": kind,
+            "name": name,
+            "status": status,
+            "parent_id": parent_id,
+            "input": None,
+            "output": None,
+            "meta": {},
+            "latency_ms": 0,
+            "tokens_in": 0,
+            "tokens_out": 0,
+            "cost_usd": 0,
+            **values,
+        }
+        return TraceEvent.model_validate(data)
 
     def create(self, body: TaskCreate) -> Task:
         with self.sessions.begin() as session:
@@ -40,6 +79,13 @@ class Tasks:
             )
             session.add(row)
             session.flush()
+            self.trace.append(
+                session,
+                self.event(
+                    row.id, TraceType.TASK_CREATED, "task_created", input={"goal": body.goal}
+                ),
+            )
+            self.trace.status(session, row.id, row.status)
             return snapshot(row)
 
     def get(self, key: str) -> Task | None:
@@ -66,11 +112,16 @@ class Tasks:
 
     def recover(self) -> None:
         with self.sessions.begin() as session:
-            session.execute(
-                update(TaskRow)
+            rows = session.scalars(
+                select(TaskRow)
                 .where(TaskRow.status.in_(("running", "planning")))
-                .values(status="failed", error="interrupted")
-            )
+                .order_by(TaskRow.id)
+                .with_for_update()
+            ).all()
+            for row in rows:
+                row.status = "failed"
+                row.error = "interrupted"
+                self._terminal(session, row.id, row.status, row.error)
 
     def claim(self) -> Task | None:
         with self.sessions.begin() as session:
@@ -79,6 +130,7 @@ class Tasks:
                 .where(TaskRow.status == "queued")
                 .order_by(TaskRow.created_at, TaskRow.id)
                 .limit(1)
+                .with_for_update(skip_locked=True)
             )
             if row is None:
                 return None
@@ -88,6 +140,7 @@ class Tasks:
                 )
             )
             row.status = "planning"
+            self.trace.status(session, row.id, row.status)
             return snapshot(row)
 
     def progress(self, key: str, state: State, elapsed_ms: float, *, final: bool = False) -> None:
@@ -132,11 +185,52 @@ class Tasks:
                 result=state.get("result"),
             )
         with self.sessions.begin() as session:
-            session.execute(
-                update(TaskRow)
-                .where(TaskRow.id == key, TaskRow.status.in_(("planning", "running")))
-                .values(**values)
+            previous = session.scalar(
+                select(TaskRow.status).where(TaskRow.id == key).with_for_update()
             )
+            if previous not in ("planning", "running"):
+                return
+            session.execute(update(TaskRow).where(TaskRow.id == key).values(**values))
+            status = values.get("status")
+            if final:
+                assert isinstance(status, str)
+                self._terminal(session, key, status, values.get("error"))
+            elif status is not None and status != previous:
+                self.trace.status(session, key, status)
+
+    def _terminal(self, session: Session, key: str, status: str, error: str | None) -> None:
+        parent = session.scalar(
+            select(TraceEventRow.id)
+            .where(TraceEventRow.task_id == key, TraceEventRow.type == "task_created")
+            .order_by(TraceEventRow.seq)
+            .limit(1)
+        )
+        outcome = (
+            TraceStatus.OK
+            if status == "completed"
+            else (TraceStatus.WARNING if status == "rejected" else TraceStatus.ERROR)
+        )
+        if error is not None:
+            self.trace.append(
+                session,
+                self.event(
+                    key, TraceType.ERROR, error, outcome, parent_id=parent, output={"code": error}
+                ),
+                operation="terminal:error",
+            )
+        self.trace.append(
+            session,
+            self.event(
+                key,
+                TraceType.TASK_FINISHED,
+                "task_finished",
+                outcome,
+                parent_id=parent,
+                output={"status": status, "error": error},
+            ),
+            operation="terminal:finished",
+        )
+        self.trace.status(session, key, status)
 
     def recoverable(self) -> builtins.list[str]:
         with self.sessions() as session:
@@ -160,7 +254,9 @@ class Tasks:
                 row.duration_ms = max(
                     row.duration_ms, segment.prior_ms + (end - start).total_seconds() * 1000
                 )
-            row.status = "queued"
+            if row.status != "queued":
+                row.status = "queued"
+                self.trace.status(session, key, row.status)
 
     def tool_events(self, key: str) -> builtins.list[TraceEvent]:
         with self.sessions() as session:
@@ -170,49 +266,24 @@ class Tasks:
                 .where(TraceEventRow.task_id == key, TraceEventRow.type == "tool_call")
                 .order_by(TraceEventRow.seq)
             ):
-                data = {k: getattr(row, k) for k in TraceEvent.model_fields}
-                if row.ts.tzinfo is None:
-                    data["ts"] = row.ts.replace(tzinfo=UTC)
-                result.append(TraceEvent.model_validate(data))
+                result.append(trace_snapshot(row))
             return result
 
     def record(self, event: TraceEvent) -> None:
         with self.sessions.begin() as session:
-            last = session.scalar(
-                select(func.max(TraceEventRow.seq)).where(TraceEventRow.task_id == event.task_id)
+            operation = event.meta.get("operation")
+            self.trace.append(
+                session, event, operation=operation if isinstance(operation, str) else None
             )
-            if event.status == "ok" and event.meta.get("approval_id"):
-                # Reconciliation re-verifies the same immutable artifact; retain the original receipt.
-                for old in session.scalars(
-                    select(TraceEventRow).where(
-                        TraceEventRow.task_id == event.task_id,
-                        TraceEventRow.name == event.name,
-                        TraceEventRow.status == "ok",
-                    )
-                ):
-                    if old.meta.get("approval_id") == event.meta["approval_id"]:
-                        if old.output != event.output:
-                            raise ValueError("Conflicting simulated delivery receipt")
-                        return
-            session.add(TraceEventRow(**{**event.model_dump(), "seq": (last or 0) + 1}))
 
     def record_terminal_error(self, key: str, diagnostic: dict[str, str | int | None]) -> None:
-        # The graph has drained its workers before the single task owner appends this event.
-        with self.sessions.begin() as session:
-            last = session.scalar(
-                select(func.max(TraceEventRow.seq)).where(TraceEventRow.task_id == key)
+        self.record(
+            self.event(
+                key,
+                TraceType.ERROR,
+                "provider_retry_exhausted",
+                TraceStatus.ERROR,
+                parent_id=self.trace.root(key),
+                meta=diagnostic,
             )
-            session.add(
-                TraceEventRow(
-                    id=self.ids.new_id(),
-                    task_id=key,
-                    seq=(last or 0) + 1,
-                    ts=self.clock.now(),
-                    type="error",
-                    name="provider_retry_exhausted",
-                    status="error",
-                    input=None,
-                    output=None,
-                    meta=diagnostic,
-                )
-            )
+        )

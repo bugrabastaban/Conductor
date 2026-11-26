@@ -40,7 +40,7 @@ def test_planner_exhaustion_persists_safe_terminal_diagnostic(
     tasks = Tasks(
         sessionmaker(engine),
         FixedClock(datetime(2026, 1, 1, tzinfo=UTC)),
-        FixedIdGenerator(["task", "event"]),
+        FixedIdGenerator(f"id-{i}" for i in count()),
     )
     sentinel = "secret-sentinel@example.test"
     error = ProviderError(status, sentinel)
@@ -84,7 +84,9 @@ def test_planner_exhaustion_persists_safe_terminal_diagnostic(
     assert [r.diagnostic for r in records] == ([] if broken_sink == "log" else [diagnostic])
     assert sentinel not in caplog.text
     with tasks.sessions() as session:
-        events = session.scalars(select(TraceEventRow)).all()
+        events = session.scalars(
+            select(TraceEventRow).where(TraceEventRow.name == "provider_retry_exhausted")
+        ).all()
         assert [(e.task_id, e.type, e.name, e.meta) for e in events] == (
             []
             if broken_sink == "trace"
@@ -176,7 +178,13 @@ def test_cli_runs_through_api_and_persists_verified_report(tmp_path, monkeypatch
         assert client.get("/tasks", params={"status": "completed", "limit": 1}).json() == [document]
         assert client.get("/tasks", params={"cursor": task_id}).json() == []
         with app.state.sessions() as session:
-            events = session.scalars(select(TraceEventRow).order_by(TraceEventRow.seq)).all()
+            events = session.scalars(
+                select(TraceEventRow)
+                .where(
+                    TraceEventRow.type.in_(("tool_call", "approval_requested", "approval_resolved"))
+                )
+                .order_by(TraceEventRow.seq)
+            ).all()
             assert [(e.name, e.status) for e in events] == [
                 ("write_file", "ok"),
                 ("send_email", "escalated"),
@@ -287,7 +295,7 @@ def test_timeout_prevents_late_tool_and_terminal_mutations(tmp_path, phase):
         tasks = Tasks(
             sessionmaker(engine),
             FixedClock(datetime(2026, 1, 1, tzinfo=UTC)),
-            FixedIdGenerator(["task", "write-1", "write-2"]),
+            FixedIdGenerator(f"id-{i}" for i in count()),
         )
         clock = [0]
 

@@ -1,14 +1,21 @@
 """One checkpoint thread per task, with a single coordinator between worker waves."""
 
 import asyncio
-from collections.abc import Callable, Sequence
-from typing import Any, cast
+from collections.abc import Awaitable, Callable, Sequence
+from contextlib import nullcontext
+from typing import Any, Protocol, cast
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.errors import GraphInterrupt
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, Send, interrupt
 
-from conductor.agents import REVIEWER_PROMPT_VERSION, WRITER_PROMPT_VERSION
+from conductor.agents import (
+    RESEARCHER_PROMPT_VERSION,
+    REVIEWER_PROMPT_VERSION,
+    WRITER_PROMPT_VERSION,
+)
 from conductor.agents.plan_validation import ready_subtasks, topological_order, validate_plan
 from conductor.agents.reviewer import assess
 from conductor.agents.specialists import Meter, SpecialistLoop
@@ -19,9 +26,22 @@ from conductor.graph.decisions import apply_decisions, requests
 from conductor.graph.requirements import StepRequirements, delivery_recipient, step_requirements
 from conductor.graph.state import RETRYABLE_EXECUTION_ERRORS, Job, Outcome, State, Usage
 from conductor.llm.base import StructuredOutputError
-from conductor.schemas import Approval, ApprovalTrigger, Specialist, Subtask, SubtaskStatus
+from conductor.schemas import (
+    Approval,
+    ApprovalTrigger,
+    Specialist,
+    Subtask,
+    SubtaskStatus,
+    TraceStatus,
+    TraceType,
+)
 from conductor.tools.schemas import ToolFailure
+from conductor.trace.context import CURRENT_NODE, TaskTrace
 from conductor.trace.redaction import safe_trace
+
+
+class GraphStep(Protocol):
+    def __call__(self, state: State, config: RunnableConfig) -> State | Awaitable[State]: ...
 
 
 def delivery_scope(
@@ -63,11 +83,16 @@ def usage_summary(usages: Sequence[Usage], warnings: list[str]) -> State:
         cached_calls=sum(u.cached_calls for u in usages),
         missing=any(u.missing for u in usages),
         unknown_price=any(u.unknown_price for u in usages),
+        estimated=any(u.estimated for u in usages),
     )
     if totals.missing:
         warnings.append("Provider usage unavailable for one or more calls; totals are incomplete.")
     if totals.unknown_price:
         warnings.append("Model price unavailable; unpriced usage contributes zero cost.")
+    if totals.estimated:
+        warnings.append(
+            "Token counts include deterministic estimates when provider usage was missing."
+        )
     if totals.cached_calls:
         warnings.append(f"{totals.cached_calls} cached LLM response(s) excluded from live usage.")
     return {"totals": totals, "warnings": warnings}
@@ -101,6 +126,7 @@ async def run_graph(
     *,
     read_decision: Callable[[str], Approval] | None = None,
     resume: bool = False,
+    trace: TaskTrace | None = None,
 ) -> State:
     accounting = meters if meters is not None else {}
     workers: set[asyncio.Task[Any]] = set()
@@ -262,41 +288,90 @@ async def run_graph(
         task = asyncio.current_task()
         assert task is not None
         workers.add(task)
+        reviewing = state.candidate is not None
+        key = f"{state.subtask.id}:{state.attempt}"
+        if state.continuation:
+            key += f":{state.continuation.result.tool_calls_used}"
+        key += ":review" if reviewing else ":work"
+        agent = "reviewer" if reviewing else state.subtask.specialist.value
+        version = (
+            state.reviewer_prompt_version or ("v2" if state.writer_prompt_version == "v3" else "v1")
+            if reviewing
+            else state.writer_prompt_version
+            if agent == "writer"
+            else RESEARCHER_PROMPT_VERSION
+            if agent == "researcher"
+            else "v1"
+        )
+        scope = (
+            trace.node(
+                agent,
+                f"step:{key}",
+                agent=agent,
+                version=version,
+                metadata={
+                    "subtask_id": state.subtask.id,
+                    "attempt": state.attempt,
+                    "review_cycles": state.review_cycles,
+                },
+            )
+            if trace is not None
+            else nullcontext()
+        )
         try:
-            key = f"{state.subtask.id}:{state.attempt}"
-            if state.candidate is None:
-                if state.continuation:
-                    key += f":{state.continuation.result.tool_calls_used}"
-                key += ":work"
-                with loop.workspace.attempt(
-                    state.subtask.id,
-                    state.attempt,
-                    writer_version=state.writer_prompt_version,
-                    reviewer_version=state.reviewer_prompt_version,
-                ):
-                    outcome = await loop.run(state, new_meter(key))
-                if outcome.status == SubtaskStatus.DONE:
-                    outcome.status = SubtaskStatus.IN_REVIEW
-                elif (
-                    outcome.status == SubtaskStatus.FAILED
-                    and outcome.error in RETRYABLE_EXECUTION_ERRORS
-                    and outcome.failures <= config.max_subtask_retries
-                ):
-                    outcome.status = SubtaskStatus.PENDING
-                    outcome.revision_excerpt = state.previous_output
-                    hint = "Try a different approach using the observed errors."
-                    if outcome.error == "report_write_missing":
-                        hint += " Write the assigned report to report.md in this attempt before returning Finish."
-                    elif state.requirements is not None and outcome.error == "delivery_unverified":
-                        hint += (
-                            " The assigned delivery requires a successful authorized tool receipt."
+            with scope as node:
+                if not reviewing:
+                    with loop.workspace.attempt(
+                        state.subtask.id,
+                        state.attempt,
+                        writer_version=state.writer_prompt_version,
+                        reviewer_version=state.reviewer_prompt_version,
+                    ):
+                        outcome = await loop.run(state, new_meter(key))
+                    if outcome.status == SubtaskStatus.DONE:
+                        outcome.status = SubtaskStatus.IN_REVIEW
+                    elif (
+                        outcome.status == SubtaskStatus.FAILED
+                        and outcome.error in RETRYABLE_EXECUTION_ERRORS
+                        and outcome.failures <= config.max_subtask_retries
+                    ):
+                        outcome.status = SubtaskStatus.PENDING
+                        outcome.revision_excerpt = state.previous_output
+                        hint = "Try a different approach using the observed errors."
+                        if outcome.error == "report_write_missing":
+                            hint += " Write the assigned report to report.md in this attempt before returning Finish."
+                        elif (
+                            state.requirements is not None
+                            and outcome.error == "delivery_unverified"
+                        ):
+                            hint += " The assigned delivery requires a successful authorized tool receipt."
+                        outcome.feedback = (hint + " " + (state.feedback or "")[:1800]).strip()
+                else:
+                    outcome = await review(state, new_meter(key))
+                loop.check()
+                if node is not None:
+                    if outcome.continuation is not None:
+                        node.status = TraceStatus.ESCALATED
+                    elif outcome.status == SubtaskStatus.FAILED:
+                        node.status = TraceStatus.ERROR
+                    elif outcome.status == SubtaskStatus.PENDING:
+                        node.status = TraceStatus.WARNING
+                        node.emit(
+                            TraceType.NODE,
+                            "review_revision" if reviewing else "specialist_retry",
+                            "retry",
+                            status="warning",
+                            output={"next_attempt": state.attempt + 1, "error": outcome.error},
                         )
-                    outcome.feedback = (hint + " " + (state.feedback or "")[:1800]).strip()
-            else:
-                key += ":review"
-                outcome = await review(state, new_meter(key))
-            loop.check()
-            return {"history": {key: outcome}}
+                    if outcome.error is not None:
+                        node.emit(
+                            TraceType.ERROR,
+                            outcome.error,
+                            "failure",
+                            status="error",
+                            output={"code": outcome.error},
+                        )
+                return {"history": {key: outcome}}
         finally:
             workers.discard(task)
 
@@ -383,6 +458,16 @@ async def run_graph(
                 loop.check()
                 raise RuntimeError("Reviewer provider timed out") from error
             loop.check()
+            node = CURRENT_NODE.get()
+            if node is not None:
+                node.emit(
+                    TraceType.REVIEW,
+                    "review",
+                    "verdict",
+                    status="ok" if result.verdict == "accept" else "warning",
+                    output=result.model_dump(mode="json"),
+                    meta={"verdict": result.verdict, "score": result.score},
+                )
             candidate.review = result
             candidate.feedback = result.feedback
             if result.verdict == "reject":
@@ -466,17 +551,59 @@ async def run_graph(
             raise RuntimeError("Approval repository unavailable")
         return apply_decisions(state, read_decision, loop.workspace)
 
+    def traced_sync(
+        name: str,
+        entry: Callable[[State], State],
+    ) -> GraphStep:
+        def invoke(state: State, config: RunnableConfig) -> State:
+            if trace is None:
+                return entry(state)
+            step = config.get("metadata", {}).get("langgraph_step", 0)
+            with trace.node(name, f"graph:{name}:{step}") as node:
+                try:
+                    result = entry(state)
+                except GraphInterrupt:
+                    node.status = TraceStatus.ESCALATED
+                    raise
+                if result.get("error"):
+                    node.status = TraceStatus.ERROR
+                return result
+
+        return invoke
+
+    def traced_async(
+        name: str,
+        entry: Callable[[State], Awaitable[State]],
+    ) -> GraphStep:
+        async def invoke(state: State, config: RunnableConfig) -> State:
+            if trace is None:
+                return await entry(state)
+            step = config.get("metadata", {}).get("langgraph_step", 0)
+            agent = "supervisor" if name == "plan" else None
+            version = (
+                (PROMPT_VERSION if state.get("writer_prompt_version") == "v3" else "v1")
+                if agent
+                else None
+            )
+            with trace.node(name, f"graph:{name}:{step}", agent=agent, version=version) as node:
+                result = await entry(state)
+                if result.get("error"):
+                    node.status = TraceStatus.ERROR
+                return result
+
+        return invoke
+
     builder = StateGraph(State)
-    builder.add_node("await_decision", await_decision)
+    builder.add_node("await_decision", traced_sync("await_decision", await_decision))
     builder.add_conditional_edges(
         "await_decision", lambda s: "synthesis" if s.get("rejected") else "execute"
     )
-    builder.add_node("intake", intake)
-    builder.add_node("plan", plan)
-    builder.add_node("validate_plan", validate)
-    builder.add_node("execute", execute)
-    builder.add_node("synthesis", synthesis)
-    builder.add_node("deliver", deliver)
+    builder.add_node("intake", traced_sync("intake", intake))
+    builder.add_node("plan", traced_async("plan", plan))
+    builder.add_node("validate_plan", traced_sync("validate_plan", validate))
+    builder.add_node("execute", traced_async("execute", execute))
+    builder.add_node("synthesis", traced_async("synthesis", synthesis))
+    builder.add_node("deliver", traced_async("deliver", deliver))
     builder.add_edge(START, "intake")
     builder.add_edge("intake", "plan")
     builder.add_edge("plan", "validate_plan")
@@ -494,8 +621,6 @@ async def run_graph(
     builder.add_edge("deliver", END)
     graph = builder.compile(checkpointer=saver)
     try:
-        from langchain_core.runnables import RunnableConfig
-
         graph_config: RunnableConfig = {
             "configurable": {"thread_id": task_id},
             "max_concurrency": config.max_parallel,

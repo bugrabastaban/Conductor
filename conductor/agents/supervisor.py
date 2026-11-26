@@ -9,8 +9,9 @@ from conductor.agents.plan_validation import schema_feedback, validate_plan
 from conductor.config.defaults import MAX_SUBTASKS
 from conductor.llm.base import LLMProvider, LLMRequest, Message, StructuredOutputError, TokenUsage
 from conductor.llm.live import LiveCalls
-from conductor.schemas import MemorySeed, Plan, Specialist
+from conductor.schemas import MemorySeed, Plan, Specialist, TraceType
 from conductor.tools.catalog import builtin_tools
+from conductor.trace.context import CURRENT_NODE
 
 PROMPT_VERSION = "v2"
 
@@ -107,7 +108,34 @@ class Supervisor:
                 if observe:
                     observe(response)
                 validation = validate_plan(response.text, max_subtasks=self._max_subtasks)
+                node = CURRENT_NODE.get()
+                if node is not None:
+                    node.emit(
+                        TraceType.PLAN_CREATED,
+                        "plan_created",
+                        f"plan:{attempt}",
+                        output=response.text,
+                        meta={"attempt": attempt},
+                    )
                 if validation.plan is not None:
+                    if node is not None:
+                        node.emit(
+                            TraceType.PLAN_VALIDATED,
+                            "plan_validated",
+                            f"validation:{attempt}",
+                            output={"valid": True},
+                            meta={"attempt": attempt},
+                        )
                     return PlanningResult(validation.plan, attempt, prompt_version)
                 errors = validation.errors
+            node = CURRENT_NODE.get()
+            if node is not None:
+                node.emit(
+                    TraceType.PLAN_VALIDATED,
+                    "plan_validated",
+                    f"validation:{attempt}",
+                    status="error",
+                    output={"valid": False, "errors": list(errors)},
+                    meta={"attempt": attempt},
+                )
         raise InvalidPlan(errors)
