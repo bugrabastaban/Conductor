@@ -1,6 +1,24 @@
 # T06 owner verification
 
-Use the local PostgreSQL database, one backend process, fixture tools, and the existing free-tier LLM credentials. Each run consumes provider quota. Start the backend in one PowerShell terminal at the repository root.
+## Acceptance record
+
+The owner passed both T06 acceptance scenarios on the `766be1d` implementation baseline. Both tasks completed with `error=null`, one resolved `sensitive_tool` approval at level `approve_action` for `s4`, and zero pending approvals.
+
+| Decision | Task ID | Approval ID | Owner checks |
+|---|---|---|---|
+| Approve | `d39c33ee-be34-418c-8296-9b94ac2d9e46` | `f8bd00f2ffcbb02ea9d14034226aa945aca1280e7cc9efab0d19b8cf6612691c` | A.1 pre-approval and A.2 approve passed |
+| Reject | `a65e5698-8345-4eca-86cc-fc7469735684` | `6d55dfc823a5bc8cc22d81687456f5a66c7a77b71da9665e5a09752dfa61182c` | B.1 pre-rejection and B.2 reject passed |
+
+- **Approve** — All four subtasks finished with no warnings. The owner confirmed the outbox artifact was absent before approval and present afterward. Fresh Gemini responses used 22,277 input and 2,942 output tokens (25,219 total), with an estimated cost of USD 0.0140381 and about 63,562 ms of active execution.
+- **Reject** — `s1` through `s3` finished and `s4` was skipped. The owner confirmed the corresponding outbox artifact was absent before and after rejection. Warnings were `s4: Human rejected the email. Email was not sent.` and `13 cached LLM response(s) excluded from live usage.` Live usage was zero input and output tokens, USD 0 estimated cost, and about 313 ms of active execution. The live backend exercised the real rejection path using cached model responses. Fresh Gemini execution was demonstrated by the approve run.
+
+Read-only PostgreSQL and artifact checks matched the owner results. The approve task has one successful simulated delivery record after resolution, bound to its task, `s4`, `send_email`, occurrence `1:1`, approval ID, and effective arguments. Its checkpoint receipt and outbox JSON agree with the approved call. The reject task has zero successful delivery records and no corresponding artifact. The checkpoint at the approval pause and the final report share the same digest for each task. Each published report matched the persisted result byte-for-byte, and the owner verified the API result.
+
+Both reports have SHA-256 `3246197FAB56FC9D6B82C23A9D80A784B4AA1298185D7FBF06C91B26ED561BC8`. Annual costs were Boreal USD 810, Harbor USD 960, and Summit USD 1,260. The report records Supervisor v2, Researcher v2, Analyst v1, Writer v3, and Reviewer v3. It uses daily snapshots and omits the earlier faster-support claim. Explicit source URLs are absent, the email contains a summary of the report, and complete calculator coverage remains unverified.
+
+## Manual procedure
+
+Use the local PostgreSQL database, one backend process, fixture tools, and the existing free-tier LLM credentials. Cache misses consume provider quota. Start the backend in one PowerShell terminal at the repository root.
 
 Submit new tasks for acceptance. New tasks use Supervisor v2, Writer v3 with typed email proposals, and Reviewer v3. Eligible paused tasks retain their original prompt versions and argument contracts. Leave historical acceptance runs and their approvals in place.
 
