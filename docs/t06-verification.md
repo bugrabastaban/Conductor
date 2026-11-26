@@ -2,6 +2,8 @@
 
 Use the local PostgreSQL database, one backend process, fixture tools, and the existing free-tier LLM credentials. Each run consumes provider quota. Start the backend in one PowerShell terminal at the repository root.
 
+Submit new tasks for acceptance. New tasks use Writer v2 and the typed email proposal. An earlier paused task retains its original Writer contract.
+
 ```powershell
 $env:TOOLS_MODE = 'fixture'
 $env:EVAL_MODE = 'live'
@@ -143,3 +145,5 @@ foreach ($phase in 'create','pause','resolve','crash-before-record','finish-befo
     } elseif ($code -ne 0) { throw "$phase failed with exit $code" }
 }
 ```
+
+For the separate report and delivery scenario, run the same exit-74 phases with an unused suffix and append `--separate-delivery` to every invocation. This scenario modifies the recipient before resume and verifies the original report digest and the effective multiline email arguments after restart.

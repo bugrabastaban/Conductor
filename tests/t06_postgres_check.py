@@ -10,7 +10,9 @@ from pathlib import Path
 
 import httpx
 from psycopg import connect, sql
-from test_graph import EMAIL, accepted, draft, finish, sub, tool, write
+from test_approval_lifecycle import DELIVERY_CONFIRMATION, DELIVERY_GOAL, delivery_plan
+from test_graph import EMAIL, accepted, blocked, draft, finish, sub, tool, write
+from test_writer_contract import LONG_EMAIL
 
 from conductor.api.main import create_app
 from conductor.config.settings import Settings
@@ -18,8 +20,13 @@ from conductor.db.tasks import Tasks
 from conductor.llm.base import FakeLLM
 
 
-async def phase(name, root, database):
+async def phase(name, root, database, *, separate=False):
     outbox = root / "workspace" / "outbox"
+    arguments = LONG_EMAIL if separate else EMAIL
+    effective = {**arguments, "to": "approved@example.test"} if separate else arguments
+    decision = "modify" if separate else "approve"
+    delivery_step = "s2" if separate else "s1"
+    occurrence = "2:1" if separate else "1:2"
     before = None
     if name == "finish-before-record":
         # Inspect from a fresh process before startup reconciliation can schedule a worker.
@@ -29,17 +36,18 @@ async def phase(name, root, database):
             options="-c default_transaction_read_only=on",
         ) as conn:
             (authorization,) = conn.execute(
-                "SELECT id, subtask_id, proposed_action FROM approvals WHERE task_id=%s "
+                "SELECT id, subtask_id, proposed_action, payload FROM approvals WHERE task_id=%s "
                 "AND level='approve_action' AND trigger='sensitive_tool' AND status='resolved' "
-                "AND decision='approve' AND resolved_at IS NOT NULL",
-                (key,),
+                "AND decision=%s AND resolved_at IS NOT NULL",
+                (key, decision),
             ).fetchall()
-            approval_id, subtask, proposal = authorization
-            assert subtask == "s1" and proposal == {
+            approval_id, subtask, proposal, payload = authorization
+            assert subtask == delivery_step and proposal == {
                 "tool": "send_email",
-                "arguments": EMAIL,
-                "occurrence": "1:2",
+                "arguments": arguments,
+                "occurrence": occurrence,
             }
+            assert payload == (effective if separate else None)
             assert conn.execute(
                 "SELECT status FROM trace_events WHERE task_id=%s AND type='tool_call' "
                 "AND name='send_email' ORDER BY seq",
@@ -47,20 +55,25 @@ async def phase(name, root, database):
             ).fetchall() == [("escalated",)]
         (artifact,) = outbox.iterdir()
         assert artifact.name == sha256(approval_id.encode()).hexdigest() + ".json"
-        assert json.loads(artifact.read_bytes()) == proposal["arguments"]
+        assert json.loads(artifact.read_bytes()) == effective
         before = artifact.stat()
         print("Before reconciliation: one authorized artifact, zero successful delivery records.")
-    script = (
-        [
-            draft(sub(1, tools=["send_email"])),
-            write("Verified offline incident report."),
-            tool("send_email", **EMAIL),
-        ]
-        if name == "pause"
-        else [finish(), accepted()]
-        if name in ("finish", "finish-before-record")
-        else []
-    )
+    script = []
+    if name == "pause":
+        script = (
+            [
+                delivery_plan(),
+                write("Verified maintenance report."),
+                finish(),
+                accepted(),
+                blocked(),
+            ]
+            if separate
+            else [draft(sub(1, tools=["send_email"])), write("Verified offline incident report.")]
+        )
+        script.append(tool("send_email", **arguments))
+    elif name in ("finish", "finish-before-record"):
+        script = [finish(DELIVERY_CONFIRMATION) if separate else finish(), accepted()]
     fake = FakeLLM(script)
     cfg = Settings(
         _env_file=None,
@@ -99,7 +112,11 @@ async def phase(name, root, database):
             if name == "pause":
                 r = await client.post(
                     "/tasks",
-                    json={"goal": "Prepare an offline incident report and simulate its delivery."},
+                    json={
+                        "goal": DELIVERY_GOAL
+                        if separate
+                        else "Prepare an offline incident report and simulate its delivery."
+                    },
                 )
                 r.raise_for_status()
                 key = r.json()["id"]
@@ -113,15 +130,19 @@ async def phase(name, root, database):
             if name in ("pause", "resolve"):
                 assert task["status"] == "awaiting_approval" and approval["status"] == "pending"
                 assert not (root / "workspace" / "outbox").exists()
+                if separate and name == "pause":
+                    report = (root / "workspace" / key / "report.md").read_bytes()
+                    (root / "report-digest").write_text(sha256(report).hexdigest())
                 if name == "resolve":
                     runner.fill = lambda: None  # Lose the volatile wakeup after SQL commits.
                     r = await client.post(
-                        "/approvals/" + approval["id"], json={"decision": "approve"}
+                        "/approvals/" + approval["id"],
+                        json={"decision": decision, **({"payload": effective} if separate else {})},
                     )
                     assert r.status_code == 200
                     assert (await client.get("/tasks/" + key)).json()["status"] == "queued"
             elif name in ("finish", "finish-before-record"):
-                assert task["status"] == "completed" and approval["decision"] == "approve", task[
+                assert task["status"] == "completed" and approval["decision"] == decision, task[
                     "error"
                 ]
                 (artifact,) = outbox.iterdir()
@@ -129,10 +150,14 @@ async def phase(name, root, database):
                     assert os.path.samestat(before, artifact.stat())
                     assert before.st_mtime_ns == artifact.stat().st_mtime_ns
                 assert artifact.stem == sha256(approval["id"].encode()).hexdigest()
-                assert json.loads(artifact.read_text()) == EMAIL
-                assert (root / "workspace" / key / "report.md").read_text() == task["result"]
-                assert task["totals"]["tokens_in"] == 50 and task["totals"]["tokens_out"] == 15
-                assert math.isclose(task["totals"]["cost_usd"], 0.0000525)
+                assert json.loads(artifact.read_bytes()) == effective
+                report = (root / "workspace" / key / "report.md").read_bytes()
+                assert report.decode() == task["result"]
+                assert "writer: v2" in task["result"]
+                turns = 8 if separate else 5
+                assert task["totals"]["tokens_in"] == 10 * turns
+                assert task["totals"]["tokens_out"] == 3 * turns
+                assert math.isclose(task["totals"]["cost_usd"], 0.0000105 * turns)
                 assert len(fake.requests) == 2
                 events = runner.tasks.tool_events(key)
                 deliveries = [e for e in events if e.name == "send_email"]
@@ -140,6 +165,21 @@ async def phase(name, root, database):
                 assert deliveries[-1].meta["approval_id"] == approval["id"]
                 assert deliveries[-1].meta["subtask_id"] == approval["subtask_id"]
                 assert deliveries[-1].output["path"] == "outbox/" + artifact.name
+                assert all(e.prompt_version == "v2" for e in events)
+                if separate:
+                    thread = {"configurable": {"thread_id": key}}
+                    checkpoint = await runner.saver.aget_tuple(thread)
+                    state = checkpoint.checkpoint["channel_values"]
+                    outcome = state["outcomes"][delivery_step]
+                    (receipt,) = outcome.deliveries
+                    assert receipt.arguments.model_dump() == effective
+                    assert (
+                        receipt.approval_id == approval["id"] and receipt.occurrence == occurrence
+                    )
+                    digest = (root / "report-digest").read_text()
+                    assert outcome.delivery_report_hash == digest == sha256(report).hexdigest()
+                    assert outcome.review.verdict == "accept"
+                    assert [e.name for e in events].count("write_file") == 1
             else:
                 raise AssertionError("Crash injection point was not reached")
             print(name, key, approval["id"], task["status"], "verified")
@@ -160,6 +200,7 @@ if __name__ == "__main__":
         ),
     )
     parser.add_argument("suffix", type=int)
+    parser.add_argument("--separate-delivery", action="store_true")
     args = parser.parse_args()
     dbname = f"conductor_t06_verify_{args.suffix}"
     root = Path(".cache") / dbname
@@ -179,4 +220,6 @@ if __name__ == "__main__":
         root.mkdir(parents=True)
     else:
         with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
-            runner.run(phase(args.phase, root, local.set(database=dbname)))
+            runner.run(
+                phase(args.phase, root, local.set(database=dbname), separate=args.separate_delivery)
+            )
