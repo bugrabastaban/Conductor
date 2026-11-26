@@ -17,7 +17,7 @@ In a second terminal at the same root, define these helpers. JSON bodies are UTF
 $base = 'http://127.0.0.1:8000'
 $goal = 'Compare the three cloud plans described in the knowledge pages, compute the 12-month cost for a team of 5, write a one-page recommendation, and email it to team@example.com.'
 function Get-Json($route) {
-    $data = curl.exe --silent --show-error --fail "$base$route"
+    $data = curl.exe --silent --show-error --fail --max-time 10 "$base$route"
     if ($LASTEXITCODE -ne 0) { throw "GET $route failed" }
     ConvertFrom-Json -InputObject ($data -join "`n")
 }
@@ -30,12 +30,29 @@ function Post-Json($route, $body) {
         ConvertFrom-Json -InputObject ($data -join "`n")
     } finally { Remove-Item -LiteralPath $file }
 }
-function Wait-Task($key) {
+function Get-PendingApprovals($key) {
+    $rows = Get-Json "/approvals?status=pending&task_id=$key"
+    foreach ($row in @($rows)) {
+        if ($null -ne $row) { $row }
+    }
+}
+function Wait-Task($key, $resolvedApprovalId = '', $timeoutSeconds = 180) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
         $task = Get-Json "/tasks/$key"
-        if ($task.status -in 'queued','planning','running') { Start-Sleep -Seconds 1 }
-    } while ($task.status -in 'queued','planning','running')
-    $task
+        if ($task.status -in 'completed','failed','rejected') { return $task }
+        if ($task.status -eq 'awaiting_approval') {
+            $pending = @(Get-PendingApprovals $key | Where-Object { $_.id -ne $resolvedApprovalId })
+            if ($pending.Count -gt 0) {
+                $pending | Select-Object id,task_id,subtask_id,level,trigger,status | Out-Host
+                return $task
+            }
+        } elseif ($task.status -notin 'queued','planning','running') {
+            throw "Unexpected task status for ${key}: $($task.status)"
+        }
+        Start-Sleep -Seconds 1
+    } while ($timer.Elapsed.TotalSeconds -lt $timeoutSeconds)
+    throw "Timed out waiting for $key. Last status: $($task.status)"
 }
 function Get-OutboxPath($approvalId) {
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -45,8 +62,7 @@ function Get-OutboxPath($approvalId) {
 }
 function Find-EmailApproval($key) {
     $task = Wait-Task $key
-    $pending = @(Get-Json "/approvals?status=pending&task_id=$key")
-    $pending | Select-Object id,task_id,subtask_id,level,trigger,status | Out-Host
+    $pending = @(Get-PendingApprovals $key)
     $email = @($pending | Where-Object { $_.task_id -eq $key -and $_.trigger -eq 'sensitive_tool' -and $_.proposed_action.tool -eq 'send_email' })
     if ($task.status -ne 'awaiting_approval' -or $email.Count -ne 1) { throw "Expected a single pending email approval for $key. Inspect other approvals or the terminal task before continuing." }
     $email[0]
@@ -64,7 +80,7 @@ $detail = Get-Json "/approvals/$($approval.id)"
 $detail.proposed_action.arguments | Format-List
 $resolved = Post-Json "/approvals/$($approval.id)" @{decision='approve'}
 if ($resolved.status -ne 'resolved' -or $resolved.decision -ne 'approve') { throw 'Decision not recorded' }
-$task = Wait-Task $key
+$task = Wait-Task $key $approval.id
 if ($task.status -ne 'completed') { throw "Inspect task $key and its approvals: $($task.status)" }
 $sent = Get-Content -Raw -Encoding UTF8 -LiteralPath $file | ConvertFrom-Json
 foreach ($field in 'to','subject','body') {
@@ -84,7 +100,8 @@ $file = Get-OutboxPath $approval.id
 if (Test-Path -LiteralPath $file) { throw 'Premature outbox artifact' }
 $resolved = Post-Json "/approvals/$($approval.id)" @{decision='reject';note='Owner rejected simulated delivery.'}
 if ($resolved.status -ne 'resolved' -or $resolved.decision -ne 'reject') { throw 'Decision not recorded' }
-$task = Wait-Task $key
+$task = Wait-Task $key $approval.id
+if ($task.status -eq 'awaiting_approval') { throw "Inspect the new pending approval for $key" }
 if (Test-Path -LiteralPath $file) { throw 'Rejected email produced an artifact' }
 $step = $task.subtasks | Where-Object id -eq $approval.subtask_id
 if ($step.status -ne 'skipped' -or -not ($task.warnings -match 'rejected the email')) { throw 'Missing skip or warning' }
