@@ -112,3 +112,17 @@ foreach ($phase in 'create','pause','resolve','crash','finish') {
     } elseif ($code -ne 0) { throw "$phase failed with exit $code" }
 }
 ```
+
+To check the other publication boundary, use a fresh database suffix. Exit 74 is injected after the handler returns a successful publication and immediately before the trace recorder starts its transaction. The last phase first opens an independent read-only connection and checks for one approved artifact and zero successful delivery records. It then starts recovery and checks file identity and modification time, the successful receipt, the report, and usage.
+
+```powershell
+$env:PYTHONPATH = '.;tests'
+$suffix = 62
+foreach ($phase in 'create','pause','resolve','crash-before-record','finish-before-record') {
+    & .\.venv\Scripts\python.exe tests/t06_postgres_check.py $phase $suffix
+    $code = $LASTEXITCODE
+    if ($phase -eq 'crash-before-record') {
+        if ($code -ne 74) { throw "Expected injected process exit 74, got $code" }
+    } elseif ($code -ne 0) { throw "$phase failed with exit $code" }
+}
+```
