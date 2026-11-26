@@ -69,6 +69,13 @@ class TaskWorkspace(Workspace):
                 "report_unverified", "Published report differs from reviewed content."
             )
 
+    def verified_report(self, expected: str) -> str:
+        # Read the published report even from inside a Writer attempt with a private draft.
+        content = super().read("report.md", self.check)
+        if not content.strip() or sha256(content.encode()).hexdigest() != expected:
+            raise ToolFailure("report_unverified", "Published report differs from its receipt.")
+        return content
+
     def write(self, relative: str, content: str, check_deadline: Callable[[], None]) -> int:
         def check() -> None:
             self.check()

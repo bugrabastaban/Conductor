@@ -5,7 +5,7 @@ from hashlib import sha256
 import pytest
 from fastapi.testclient import TestClient
 from langgraph.checkpoint.memory import InMemorySaver
-from test_graph import EMAIL, GOAL, accepted, blocked, draft, finish, sub, tool, write
+from test_graph import EMAIL, GOAL, accepted, blocked, draft, finish, response, sub, tool, write
 from test_review_graph import rejected
 from test_task_lifecycle import config
 
@@ -323,3 +323,318 @@ def test_two_simultaneous_api_resolutions(tmp_path):
         assert sorted(codes) == [200, 409]
         drain(client)
         assert client.get("/tasks/" + key).json()["status"] == "rejected"
+
+
+DELIVERY_GOAL = "Write a maintenance summary and email it to the operations team."
+DELIVERY_CONFIRMATION = "The authorized simulated email was prepared."
+
+
+def delivery_plan(*, report_write=True, combined=False, ambiguous=False):
+    writer = sub(1, tools=["write_file"] if report_write else [])
+    delivery = sub(2, deps=[1], tools=["send_email", "write_file"] if combined else ["send_email"])
+    delivery["inputs"].append("s1")
+    delivery["description"] = "Email the maintenance summary to ops@example.test."
+    delivery["expected_output"] = (
+        "Confirmation that the email containing the summary has been sent."
+    )
+    if ambiguous:
+        delivery["description"] += " Write a new report."
+    return draft(writer, delivery, goal=DELIVERY_GOAL)
+
+
+def submit_delivery(client):
+    key = client.post("/tasks", json={"goal": DELIVERY_GOAL}).json()["id"]
+    drain(client)
+    return key
+
+
+def delivery_outcome(client, key):
+    checkpoint = client.app.state.task_service.saver.get_tuple({"configurable": {"thread_id": key}})
+    return checkpoint.checkpoint["channel_values"]["outcomes"]["s2"]
+
+
+@pytest.mark.parametrize("decision", ["approve", "modify", "reject"])
+def test_separate_delivery_retries_then_resumes_with_false_email_only(tmp_path, decision):
+    app, fake = app_for(
+        tmp_path,
+        [
+            delivery_plan(),
+            write("Maintenance summary"),
+            finish(),
+            accepted(),
+            blocked("email_gate", "Approval requires an invocation."),
+            tool("send_email", **EMAIL),
+            finish(DELIVERY_CONFIRMATION, email_only=False),
+            accepted(),
+        ],
+    )
+    with TestClient(app) as client:
+        key = submit_delivery(client)
+        report = tmp_path / "workspace" / key / "report.md"
+        original = report.read_bytes()
+        (approval,) = pending(client, key)
+        assert approval["trigger"] == "sensitive_tool"
+        assert approval["proposed_action"]["occurrence"] == "2:1"
+        assert not list((tmp_path / "workspace" / "outbox").glob("*.json"))
+        arguments = {**EMAIL, "subject": "Approved replacement"} if decision == "modify" else EMAIL
+        body = {"decision": decision}
+        if decision == "modify":
+            body["payload"] = arguments
+        client.post("/approvals/" + approval["id"], json=body).raise_for_status()
+        drain(client)
+        task = client.get("/tasks/" + key).json()
+        assert task["status"] == "completed", task
+        assert [(s["id"], s["status"]) for s in task["subtasks"]] == [
+            ("s1", "done"),
+            ("s2", "skipped" if decision == "reject" else "done"),
+        ]
+        assert original == report.read_bytes() == task["result"].encode()
+        assert len(client.get("/approvals", params={"task_id": key}).json()) == 1
+        events = app.state.task_service.tasks.tool_events(key)
+        assert [(e.name, e.status) for e in events] == [
+            ("write_file", "ok"),
+            ("send_email", "escalated"),
+            *([] if decision == "reject" else [("send_email", "ok")]),
+        ]
+        artifacts = list((tmp_path / "workspace" / "outbox").glob("*.json"))
+        outcome = delivery_outcome(client, key)
+        count = 6 if decision == "reject" else 8
+        assert len(fake.requests) == count and task["totals"]["tokens_in"] == count * 10
+        assert task["totals"]["tokens_out"] == count * 3
+        assert task["totals"]["cost_usd"] == pytest.approx(count * 0.0000105)
+        if decision == "reject":
+            assert not artifacts and not outcome.deliveries and outcome.review is None
+            return
+        (artifact,) = artifacts
+        assert json.loads(artifact.read_bytes()) == arguments
+        assert events[-1].meta["approval_id"] == approval["id"]
+        (receipt,) = outcome.deliveries
+        assert receipt.approval_id == approval["id"] and receipt.occurrence == "2:1"
+        assert receipt.arguments.model_dump() == arguments
+        assert receipt.receipt.model_dump() == events[-1].output
+        assert outcome.review.verdict == "accept" and outcome.attempt == 2
+        assert outcome.delivery_report_hash == sha256(original).hexdigest()
+        review = json.loads(fake.requests[-1].messages[1].content.split("\n")[1])
+        assert any(e["output"] == events[-1].output for e in review["observations"])
+
+
+@pytest.mark.parametrize(
+    "report_state", ["missing_receipt", "missing_file", "tampered", "rejected"]
+)
+def test_separate_delivery_refuses_unverified_upstream_report(tmp_path, report_state):
+    missing = report_state == "missing_receipt"
+    steps = [delivery_plan(report_write=not missing)]
+    if not missing:
+        steps.append(write("Maintenance summary"))
+    assessment = rejected() if report_state == "rejected" else accepted()
+    steps.extend([finish(), assessment, tool("send_email", **EMAIL)])
+    app, _ = app_for(tmp_path, steps, max_review_cycles=0)
+    with TestClient(app) as client:
+        key = submit_delivery(client)
+        if report_state == "rejected":
+            (override,) = pending(client, key)
+            assert override["trigger"] == "low_review_score"
+            client.post(
+                "/approvals/" + override["id"], json={"decision": "approve"}
+            ).raise_for_status()
+            drain(client)
+        (approval,) = pending(client, key)
+        report = tmp_path / "workspace" / key / "report.md"
+        if report_state == "tampered":
+            report.write_text("Replaced after review", encoding="utf-8")
+        if report_state == "missing_file":
+            report.unlink()
+        client.post("/approvals/" + approval["id"], json={"decision": "approve"}).raise_for_status()
+        drain(client)
+        task = client.get("/tasks/" + key).json()
+        assert task["status"] == "failed" and task["error"] == "report_unverified"
+        if report_state != "rejected":
+            assert task["result"] is None
+        assert not list((tmp_path / "workspace" / "outbox").glob("*.json"))
+        assert not delivery_outcome(client, key).deliveries
+
+
+@pytest.mark.parametrize("scope", ["combined", "ambiguous", "claim_without_receipt"])
+def test_delivery_scope_cannot_waive_report_or_authorization(tmp_path, scope):
+    claim = scope == "claim_without_receipt"
+    app, fake = app_for(
+        tmp_path,
+        [
+            delivery_plan(combined=scope == "combined", ambiguous=scope == "ambiguous"),
+            write("Maintenance summary"),
+            finish(),
+            accepted(),
+            *([] if claim else [tool("send_email", **EMAIL)]),
+            finish("Asserted delivery without proof.", email_only=True),
+        ],
+        max_subtask_retries=0,
+    )
+    with TestClient(app) as client:
+        key = submit_delivery(client)
+        if not claim:
+            (approval,) = pending(client, key)
+            client.post(
+                "/approvals/" + approval["id"], json={"decision": "approve"}
+            ).raise_for_status()
+            drain(client)
+        (failure,) = pending(client, key)
+        assert failure["trigger"] == "repeated_subtask_failure"
+        code = "delivery_unverified" if claim else "report_write_missing"
+        assert failure["reasoning"] == f"Execution attempts exhausted ({code})."
+        outcome = delivery_outcome(client, key)
+        assert outcome.status == "failed" and outcome.review is None
+        assert outcome.result.output == "Asserted delivery without proof."
+        assert len(fake.requests) == (5 if claim else 6)
+        assert bool(list((tmp_path / "workspace" / "outbox").glob("*.json"))) != claim
+
+
+@pytest.mark.parametrize("failure", ["confirmation", "review_transport", "review_reject"])
+def test_delivery_survives_confirmation_or_review_failure_without_resending(tmp_path, failure):
+    tail = {
+        "confirmation": [response({"decision": {}})],
+        "review_transport": [finish(DELIVERY_CONFIRMATION), RuntimeError("Reviewer unavailable")],
+        "review_reject": [
+            finish(DELIVERY_CONFIRMATION),
+            rejected(),
+            finish(DELIVERY_CONFIRMATION),
+            accepted(),
+        ],
+    }[failure]
+    app, _ = app_for(
+        tmp_path,
+        [delivery_plan(), write(), finish(), accepted(), tool("send_email", **EMAIL), *tail],
+    )
+    with TestClient(app) as client:
+        key = submit_delivery(client)
+        (approval,) = pending(client, key)
+        client.post("/approvals/" + approval["id"], json={"decision": "approve"}).raise_for_status()
+        drain(client)
+        task = client.get("/tasks/" + key).json()
+        expected = {
+            "confirmation": "delivery_confirmation_failed",
+            "review_transport": "review_failed",
+        }
+        assert task["error"] == expected.get(failure)
+        assert task["status"] == ("completed" if failure == "review_reject" else "failed")
+        assert not pending(client, key)
+        outcome = delivery_outcome(client, key)
+        (receipt,) = outcome.deliveries
+        assert receipt.approval_id == approval["id"]
+        assert len(list((tmp_path / "workspace" / "outbox").glob("*.json"))) == 1
+        events = [
+            e for e in app.state.task_service.tasks.tool_events(key) if e.name == "send_email"
+        ]
+        assert [e.status for e in events] == ["escalated", "ok"]
+
+
+def test_new_identical_invocation_after_delivery_requires_a_separate_approval(tmp_path):
+    app, _ = app_for(
+        tmp_path,
+        [
+            delivery_plan(),
+            write(),
+            finish(),
+            accepted(),
+            tool("send_email", **EMAIL),
+            tool("send_email", **EMAIL),
+            finish(DELIVERY_CONFIRMATION),
+            accepted(),
+        ],
+    )
+    with TestClient(app) as client:
+        key = submit_delivery(client)
+        (first,) = pending(client, key)
+        client.post("/approvals/" + first["id"], json={"decision": "approve"}).raise_for_status()
+        drain(client)
+        (second,) = pending(client, key)
+        assert first["id"] != second["id"]
+        assert second["proposed_action"]["arguments"] == first["proposed_action"]["arguments"]
+        assert second["proposed_action"]["occurrence"] == "1:2"
+        assert len(list((tmp_path / "workspace" / "outbox").glob("*.json"))) == 1
+        client.post("/approvals/" + second["id"], json={"decision": "approve"}).raise_for_status()
+        drain(client)
+        outcome = delivery_outcome(client, key)
+        assert [r.approval_id for r in outcome.deliveries] == [first["id"], second["id"]]
+        assert client.get("/tasks/" + key).json()["status"] == "completed"
+        successes = [
+            e.meta["approval_id"]
+            for e in app.state.task_service.tasks.tool_events(key)
+            if e.name == "send_email" and e.status == "ok"
+        ]
+        assert successes == [first["id"], second["id"]]
+
+
+def test_delivery_synthesis_checks_the_same_upstream_digest(tmp_path, monkeypatch):
+    app, _ = app_for(
+        tmp_path,
+        [
+            delivery_plan(),
+            write(),
+            finish(),
+            accepted(),
+            tool("send_email", **EMAIL),
+            finish(DELIVERY_CONFIRMATION),
+            accepted(),
+        ],
+    )
+    with TestClient(app) as client:
+        key = submit_delivery(client)
+        (approval,) = pending(client, key)
+        tasks = app.state.task_service.tasks
+        progress = tasks.progress
+        report = tmp_path / "workspace" / key / "report.md"
+
+        def replace_after_review(key, state, elapsed, **kwargs):
+            candidate = state.get("outcomes", {}).get("s2")
+            if candidate and candidate.status == "done":
+                report.write_text("Different report", encoding="utf-8")
+            return progress(key, state, elapsed, **kwargs)
+
+        monkeypatch.setattr(tasks, "progress", replace_after_review)
+        client.post("/approvals/" + approval["id"], json={"decision": "approve"}).raise_for_status()
+        drain(client)
+        task = client.get("/tasks/" + key).json()
+        assert task["status"] == "failed" and task["error"] == "report_unverified"
+        assert task["result"] is None
+        assert len(delivery_outcome(client, key).deliveries) == 1
+
+
+def test_delivery_cannot_publish_a_new_report_after_approval(tmp_path):
+    app, _ = app_for(
+        tmp_path,
+        [
+            delivery_plan(),
+            write("Accepted report"),
+            finish(),
+            accepted(),
+            tool("send_email", **EMAIL),
+            write("Unrequested report"),
+            finish(DELIVERY_CONFIRMATION),
+        ],
+    )
+    with TestClient(app) as client:
+        key = submit_delivery(client)
+        (approval,) = pending(client, key)
+        client.post("/approvals/" + approval["id"], json={"decision": "approve"}).raise_for_status()
+        drain(client)
+        task = client.get("/tasks/" + key).json()
+        assert task["status"] == "failed" and task["error"] == "delivery_report_conflict"
+        assert "Accepted report" in task["result"]
+        assert "Unrequested report" not in task["result"]
+        assert len(delivery_outcome(client, key).deliveries) == 1
+
+
+def test_rejecting_ambiguous_delivery_preserves_only_a_partial_report(tmp_path):
+    app, _ = app_for(
+        tmp_path,
+        [delivery_plan(ambiguous=True), write(), finish(), accepted(), tool("send_email", **EMAIL)],
+    )
+    with TestClient(app) as client:
+        key = submit_delivery(client)
+        (approval,) = pending(client, key)
+        client.post("/approvals/" + approval["id"], json={"decision": "reject"}).raise_for_status()
+        drain(client)
+        task = client.get("/tasks/" + key).json()
+        assert task["status"] == "failed" and task["error"] == "report_unverified"
+        assert task["result"] == (tmp_path / "workspace" / key / "report.md").read_text()
+        assert not list((tmp_path / "workspace" / "outbox").glob("*.json"))

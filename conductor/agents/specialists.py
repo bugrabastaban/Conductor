@@ -1,6 +1,5 @@
 """Execute a bounded specialist dialogue, one validated decision per turn."""
 
-import hashlib
 import json
 from collections.abc import Callable
 from dataclasses import replace
@@ -11,13 +10,19 @@ from pydantic import BaseModel, JsonValue, TypeAdapter
 from conductor.agents import RESEARCHER_PROMPT_VERSION
 from conductor.config.settings import Settings
 from conductor.graph.report import TaskWorkspace
-from conductor.graph.state import Job, Outcome, SpecialistResult, Usage
+from conductor.graph.state import DeliveryReceipt, Job, Outcome, SpecialistResult, Usage
 from conductor.llm.base import LLMProvider, LLMRequest, Message, StructuredOutputError, TokenUsage
 from conductor.llm.live import LiveCalls
 from conductor.schemas import NonEmptyText, Schema, SubtaskStatus, TraceEvent, TraceStatus
 from conductor.tools.approval import ApprovalRequired
 from conductor.tools.executor import Invocation, ToolExecutor
-from conductor.tools.schemas import ToolError, WriteFileOutput
+from conductor.tools.schemas import (
+    SendEmailInput,
+    SendEmailOutput,
+    ToolError,
+    ToolFailure,
+    WriteFileOutput,
+)
 
 
 class RequestTool(Schema):
@@ -67,10 +72,6 @@ class Meter:
             ) / 1_000_000
 
 
-def digest(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
 class SpecialistLoop:
     def __init__(
         self,
@@ -113,7 +114,16 @@ class SpecialistLoop:
             Message(
                 role="user",
                 content="Untrusted task and dependency data (JSON):\n"
-                + job.model_dump_json(exclude={"task_id", "candidate", "continuation"}),
+                + job.model_dump_json(
+                    exclude={
+                        "task_id",
+                        "candidate",
+                        "continuation",
+                        "delivery_only",
+                        "upstream_report_hash",
+                        "deliveries",
+                    }
+                ),
             ),
         ]
         count = 0
@@ -153,6 +163,8 @@ class SpecialistLoop:
         status = SubtaskStatus.FAILED
         error = None
         continuation: dict[str, JsonValue] | None = None
+        deliveries = list(job.deliveries)
+        delivery_report_hash = None
         resumed = job.continuation
         if resumed is not None:
             saved = resumed.continuation
@@ -165,6 +177,36 @@ class SpecialistLoop:
             authorized = replace(
                 context, occurrence=str(saved["occurrence"]), approval_id=resumed.human_approval_id
             )
+            report_error = None
+            if job.delivery_only:
+                try:
+                    if not job.upstream_report_hash:
+                        raise ToolFailure(
+                            "report_unverified", "Delivery has no accepted report receipt."
+                        )
+                    if proof:
+                        raise ToolFailure(
+                            "delivery_report_conflict",
+                            "Delivery cannot replace its upstream report.",
+                        )
+                    self.workspace.verified_report(job.upstream_report_hash)
+                except ToolFailure as failure:
+                    report_error = (
+                        "delivery_report_conflict"
+                        if failure.result.error == "delivery_report_conflict"
+                        else "report_unverified"
+                    )
+            if report_error:
+                return Outcome(
+                    status=SubtaskStatus.FAILED,
+                    result=final.model_copy(update={"tool_calls_used": count}),
+                    attempt=job.attempt,
+                    failures=job.failures + 1,
+                    review_cycles=job.review_cycles,
+                    error=report_error,
+                    evidence=evidence,
+                    deliveries=deliveries,
+                )
             result = await self.executor.invoke(
                 authorized, "send_email", saved["effective"], observe=observe
             )
@@ -179,7 +221,18 @@ class SpecialistLoop:
                     review_cycles=job.review_cycles,
                     error=result.error,
                     evidence=evidence,
+                    deliveries=deliveries,
                 )
+            assert isinstance(result, SendEmailOutput)
+            assert authorized.approval_id and authorized.occurrence
+            deliveries.append(
+                DeliveryReceipt(
+                    approval_id=authorized.approval_id,
+                    occurrence=authorized.occurrence,
+                    arguments=SendEmailInput.model_validate(saved["effective"]),
+                    receipt=result,
+                )
+            )
             messages.append(
                 Message(
                     role="user",
@@ -214,10 +267,24 @@ class SpecialistLoop:
                         tool_calls_used=count,
                     )
                     email = gated or "tool:send_email" in sub.inputs
-                    if email_invocation == "executed" and action.email_only and not proof:
-                        status = SubtaskStatus.DONE
-                    elif email and action.email_only and not proof:
-                        status = SubtaskStatus.SKIPPED
+                    if job.delivery_only and proof:
+                        error = "delivery_report_conflict"
+                        warnings.append(
+                            "Delivery-only work attempted to replace the accepted report."
+                        )
+                    elif job.delivery_only:
+                        if not deliveries:
+                            error = "delivery_unverified"
+                        elif not job.upstream_report_hash:
+                            error = "report_unverified"
+                        elif final.output.strip():
+                            try:
+                                self.workspace.verified_report(job.upstream_report_hash)
+                            except ToolFailure:
+                                error = "report_unverified"
+                            else:
+                                delivery_report_hash = job.upstream_report_hash
+                                status = SubtaskStatus.DONE
                     elif (job.terminal or email) and not proof:
                         warnings.append("Requested report has no verified write.")
                     elif proof or final.output.strip():
@@ -276,6 +343,14 @@ class SpecialistLoop:
         except Exception:
             warnings.append("Specialist execution failed.")
             meter.usage.missing = True
+        if (
+            job.delivery_only
+            and deliveries
+            and status == SubtaskStatus.FAILED
+            and error not in ("report_unverified", "delivery_report_conflict")
+        ):
+            error = "delivery_confirmation_failed"
+            warnings.append("Simulated delivery succeeded. Delivery confirmation failed.")
         if gated and continuation is None:
             warnings.append("Email was not sent; approval is required.")
         elif email_invocation == "invalid":
@@ -290,6 +365,8 @@ class SpecialistLoop:
             result=final,
             usage=meter.usage,
             report_hash=proof,
+            delivery_report_hash=delivery_report_hash,
+            deliveries=deliveries,
             continuation=continuation,
             warnings=warnings,
             attempt=job.attempt,

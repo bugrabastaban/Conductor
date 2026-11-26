@@ -1,6 +1,7 @@
 """One checkpoint thread per task, with a single coordinator between worker waves."""
 
 import asyncio
+import re
 from collections.abc import Callable, Sequence
 from typing import Any, cast
 
@@ -10,15 +11,56 @@ from langgraph.types import Command, Send, interrupt
 
 from conductor.agents.plan_validation import ready_subtasks, topological_order, validate_plan
 from conductor.agents.reviewer import assess
-from conductor.agents.specialists import Meter, SpecialistLoop, digest
+from conductor.agents.specialists import Meter, SpecialistLoop
 from conductor.agents.supervisor import InvalidPlan, Supervisor
 from conductor.config.settings import Settings
 from conductor.db.approvals import Intent
 from conductor.graph.decisions import apply_decisions, requests
-from conductor.graph.state import Job, Outcome, State, Usage
+from conductor.graph.state import RETRYABLE_EXECUTION_ERRORS, Job, Outcome, State, Usage
 from conductor.llm.base import StructuredOutputError
-from conductor.schemas import Approval, ApprovalTrigger, Specialist, SubtaskStatus
+from conductor.schemas import Approval, ApprovalTrigger, Specialist, Subtask, SubtaskStatus
 from conductor.tools.schemas import ToolFailure
+
+
+def is_delivery_only(subtask: Subtask, report_writer: Subtask) -> bool:
+    # Recognize only a direct handoff with a single delivery action and confirmation.
+    # The plan schema also permits free-form or compound assignments; those keep the
+    # ordinary Writer receipt requirement.
+    inputs = {part.strip() for part in subtask.inputs}
+    return (
+        subtask.specialist == report_writer.specialist == Specialist.WRITER
+        and subtask.depends_on == [report_writer.id]
+        and {report_writer.id, "tool:send_email"} <= inputs
+        and inputs <= {report_writer.id, "tool:send_email", "tool:read_file"}
+        and re.fullmatch(
+            r"email (?:the )?(?:(?!and\b|then\b|or\b)[\w-]+ )+"
+            r"to [\w.+-]+@[\w-]+(?:\.[\w-]+)+\.?",
+            subtask.description,
+            re.IGNORECASE,
+        )
+        is not None
+        and re.fullmatch(
+            r"(?:email delivery confirmation|confirmation of (?:simulated )?email delivery|"
+            r"confirmation that the email(?: (?:containing|with) (?:(?!and\b|then\b|or\b)[\w-]+ )*[\w-]+)?"
+            r" (?:has been|was) (?:sent|prepared|delivered))\.?",
+            subtask.expected_output,
+            re.IGNORECASE,
+        )
+        is not None
+    )
+
+
+def delivery_scope(state: State, subtask: Subtask) -> tuple[bool, str | None]:
+    if len(subtask.depends_on) != 1:
+        return False, None
+    dependency = subtask.depends_on[0]
+    writer = next(sub for sub in state["plan"].subtasks if sub.id == dependency)
+    if not is_delivery_only(subtask, writer):
+        return False, None
+    report = state["outcomes"].get(dependency)
+    if report and report.status == "done" and report.review and report.review.verdict == "accept":
+        return True, report.report_hash
+    return True, None
 
 
 def summarize(state: State) -> State:
@@ -178,6 +220,7 @@ async def run_graph(
                 for entry in record.evidence
             ][-12:]
             deps = {key: state["outcomes"][key].evidence for key in sub.depends_on}
+            delivery_only, upstream_report_hash = delivery_scope(state, sub)
             sends.append(
                 Send(
                     "reviewer" if reviewing else sub.specialist.value,
@@ -186,6 +229,9 @@ async def run_graph(
                         goal=state["goal"],
                         subtask=sub,
                         terminal=sub.id == terminal,
+                        delivery_only=delivery_only,
+                        upstream_report_hash=upstream_report_hash,
+                        deliveries=prior.deliveries if prior else [],
                         dependencies={key: state["outcomes"][key].result for key in sub.depends_on},
                         continuation=prior if continuing else None,
                         attempt=(prior.attempt + int(not reviewing and not continuing))
@@ -223,7 +269,7 @@ async def run_graph(
                     outcome.status = SubtaskStatus.IN_REVIEW
                 elif (
                     outcome.status == SubtaskStatus.FAILED
-                    and outcome.error in (None, "subtask_blocked")
+                    and outcome.error in RETRYABLE_EXECUTION_ERRORS
                     and outcome.failures <= config.max_subtask_retries
                 ):
                     outcome.status = SubtaskStatus.PENDING
@@ -249,6 +295,8 @@ async def run_graph(
                 if candidate.report_hash
                 else None
             )
+            if candidate.delivery_report_hash:
+                loop.workspace.verified_report(candidate.delivery_report_hash)
             evidence: dict[str, object] = {
                 "expected_output": job.subtask.expected_output,
                 "assignment": job.subtask.description,
@@ -314,25 +362,31 @@ async def run_graph(
         if "plan" in state:
             ordered = topological_order(state["plan"])
             terminal = state.get("outcomes", {}).get(ordered[-1].id)
+            if not state.get("error") and terminal:
+                delivery_report = terminal.delivery_report_hash
+                if terminal.status == SubtaskStatus.SKIPPED:
+                    _, delivery_report = delivery_scope(state, ordered[-1])
+                    if not delivery_report:
+                        update["error"] = "report_unverified"
+                if delivery_report:
+                    try:
+                        update["result"] = loop.workspace.verified_report(delivery_report)
+                    except ToolFailure:
+                        update["error"] = "report_unverified"
+                    return update
             use_prior = state.get("error") or (
-                terminal
-                and (
-                    terminal.status == SubtaskStatus.SKIPPED
-                    or terminal.email_invocation == "executed"
-                    and not terminal.report_hash
-                )
+                terminal and terminal.status == SubtaskStatus.SKIPPED
             )
             candidates = reversed(ordered) if use_prior else reversed(ordered[-1:])
             for sub in candidates:
                 outcome = state.get("outcomes", {}).get(sub.id)
                 if outcome and outcome.status == SubtaskStatus.DONE and outcome.report_hash:
                     try:
-                        content = loop.workspace.read("report.md", loop.check)
+                        content = loop.workspace.verified_report(outcome.report_hash)
                     except ToolFailure:
                         break
-                    if content.strip() and digest(content) == outcome.report_hash:
-                        update["result"] = content
-                        return update
+                    update["result"] = content
+                    return update
         if not state.get("error"):
             update["error"] = "report_unverified"
         return update

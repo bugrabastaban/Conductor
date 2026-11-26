@@ -16,6 +16,7 @@ from conductor.schemas import (
     Subtask,
     SubtaskStatus,
 )
+from conductor.tools.schemas import SendEmailInput, SendEmailOutput
 
 
 class Usage(BaseModel):
@@ -37,6 +38,17 @@ class SpecialistResult(BaseModel):
 EmailInvocation = Literal["invalid", "refused", "executed"]
 
 
+class DeliveryReceipt(BaseModel):
+    approval_id: str
+    occurrence: str
+    arguments: SendEmailInput = Field(repr=False)
+    receipt: SendEmailOutput
+
+
+# Execution failures eligible for a bounded additional attempt.
+RETRYABLE_EXECUTION_ERRORS = (None, "subtask_blocked", "subtask_failed", "delivery_unverified")
+
+
 class Outcome(BaseModel):
     status: SubtaskStatus
     result: SpecialistResult
@@ -54,6 +66,8 @@ class Outcome(BaseModel):
     continuation: dict[str, JsonValue] | None = None
     human_approval_id: str | None = None
     report_hash: str | None = None
+    delivery_report_hash: str | None = None
+    deliveries: list[DeliveryReceipt] = Field(default_factory=list, repr=False)
     usage: Usage = Field(default_factory=Usage)
 
 
@@ -100,6 +114,9 @@ class Job(BaseModel):
     dependency_evidence: dict[str, list[dict[str, JsonValue]]] = Field(default_factory=dict)
     continuation: Outcome | None = None
     candidate: Outcome | None = None
+    delivery_only: bool = False
+    upstream_report_hash: str | None = None
+    deliveries: list[DeliveryReceipt] = Field(default_factory=list, repr=False)
 
 
 def checkpoint_serializer() -> JsonPlusSerializer:

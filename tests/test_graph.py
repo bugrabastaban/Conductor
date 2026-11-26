@@ -216,10 +216,14 @@ def test_skipped_dependency_blocks_report_and_preserves_partial(tmp_path):
 
 
 def test_terminal_email_only_skip_can_deliver_prior_verified_report(tmp_path):
+    deliver = sub(2, "writer", [1], ["send_email"])
+    deliver["inputs"].append("s1")
+    deliver["description"] = "Email the report to owner@example.test."
+    deliver["expected_output"] = "Email delivery confirmation."
     h = Harness(
         tmp_path,
         [
-            draft(sub(1), sub(2, "writer", [1], ["send_email"])),
+            draft(sub(1), deliver),
             write(),
             finish(),
             tool("send_email", **EMAIL),
@@ -233,9 +237,14 @@ def test_terminal_email_only_skip_can_deliver_prior_verified_report(tmp_path):
 
 
 def test_terminal_email_only_without_report_cannot_complete(tmp_path):
-    h = Harness(tmp_path, [draft(sub(1, tools=["send_email"])), finish(email_only=True)])
+    h = Harness(
+        tmp_path,
+        [draft(sub(1, tools=["send_email"])), finish(email_only=True)],
+        max_subtask_retries=0,
+    )
     state = asyncio.run(h.run())
-    assert state["error"] == "report_unverified" and state["outcomes"]["s1"].status == "skipped"
+    assert state["outcomes"]["s1"].status == "failed"
+    assert not state.get("result") and not h.reviewer.requests
     assert not h.records.events_for("task")
 
 

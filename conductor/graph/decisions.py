@@ -7,7 +7,7 @@ from pydantic import JsonValue
 
 from conductor.db.approvals import Intent
 from conductor.graph.report import TaskWorkspace
-from conductor.graph.state import Outcome, State, Usage
+from conductor.graph.state import RETRYABLE_EXECUTION_ERRORS, Outcome, State, Usage
 from conductor.schemas import Approval, ApprovalTrigger, Plan, SubtaskStatus
 from conductor.tools.schemas import ToolFailure
 
@@ -31,14 +31,13 @@ def requests(state: State) -> list[dict[str, JsonValue]]:
                 trigger = ApprovalTrigger.LOW_REVIEW_SCORE
                 proposal = item.result.output
                 reason = item.feedback or "Review revisions exhausted."
-            elif item.error in (
-                "subtask_blocked",
-                "subtask_failed",
-                None,
-            ) and sub.id not in state.get("grants", []):
+            elif item.error in RETRYABLE_EXECUTION_ERRORS and sub.id not in state.get("grants", []):
                 trigger = ApprovalTrigger.REPEATED_SUBTASK_FAILURE
                 proposal = sub.description
-                reason = item.result.output or "Execution attempts exhausted."
+                code = item.error or "subtask_failed"
+                if "Requested report has no verified write." in item.warnings:
+                    code = "report_write_missing"
+                reason = f"Execution attempts exhausted ({code})."
             else:
                 continue
         else:
@@ -123,8 +122,10 @@ def apply_decisions(
                     bool(item.report_hash)
                     or "tool:write_file" in sub.inputs
                     or not any(key in s.depends_on for s in plan.subtasks)
-                    and item.email_invocation != "executed"
+                    and not item.delivery_report_hash
                 )
+                if item.delivery_report_hash:
+                    workspace.verified_report(item.delivery_report_hash)
                 if modify and requires_report:
                     with workspace.attempt(key, item.attempt, human=True):
                         workspace.write("report.md", text, workspace.check)
