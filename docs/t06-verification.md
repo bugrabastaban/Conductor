@@ -2,7 +2,7 @@
 
 Use the local PostgreSQL database, one backend process, fixture tools, and the existing free-tier LLM credentials. Each run consumes provider quota. Start the backend in one PowerShell terminal at the repository root.
 
-Submit new tasks for acceptance. New tasks use Writer v2 and the typed email proposal. An earlier paused task retains its original Writer contract.
+Submit new tasks for acceptance. New tasks use Supervisor v2, Writer v3 with typed email proposals, and Reviewer v2. Eligible paused tasks retain their original prompt versions and argument contracts. Leave historical acceptance runs and their approvals in place.
 
 ```powershell
 $env:TOOLS_MODE = 'fixture'
@@ -65,9 +65,58 @@ function Get-OutboxPath($approvalId) {
 function Find-EmailApproval($key) {
     $task = Wait-Task $key
     $pending = @(Get-PendingApprovals $key)
-    $email = @($pending | Where-Object { $_.task_id -eq $key -and $_.trigger -eq 'sensitive_tool' -and $_.proposed_action.tool -eq 'send_email' })
-    if ($task.status -ne 'awaiting_approval' -or $email.Count -ne 1) { throw "Expected a single pending email approval for $key. Inspect other approvals or the terminal task before continuing." }
-    $email[0]
+    if ($task.status -ne 'awaiting_approval' -or $pending.Count -ne 1 -or -not $task.plan) {
+        throw "Expected a validated plan and exactly one pending approval for $key"
+    }
+    $detail = Get-Json "/approvals/$($pending[0].id)"
+    if ($detail.id -cne $pending[0].id -or $detail.task_id -cne $key -or
+        $detail.status -cne 'pending' -or $detail.level -cne 'approve_action' -or
+        $detail.trigger -cne 'sensitive_tool' -or $detail.proposed_action.tool -cne 'send_email') {
+        throw "Unexpected approval or action for $key"
+    }
+    $steps = @($task.plan.subtasks | Where-Object { $_.id -ceq $detail.subtask_id })
+    if ($steps.Count -ne 1) { throw 'Approval does not identify a unique planned subtask' }
+    $step = $steps[0]
+    $deps = @($step.depends_on)
+    $inputs = @($step.inputs | ForEach-Object { $_.Trim() })
+    if ($step.specialist -cne 'writer' -or $deps.Count -ne 1 -or
+        $inputs -cnotcontains 'tool:send_email' -or $inputs -cnotcontains $deps[0] -or
+        @($inputs | Where-Object { $_ -cnotin @($deps[0], 'tool:send_email', 'tool:read_file') }).Count -gt 0) {
+        throw 'Approval is outside the expected split delivery assignment'
+    }
+    $address = '(?<recipient>[\w.+-]+@[\w-]+(?:\.[\w-]+)+)'
+    $assignment = [regex]::Match($step.description, '\Aemail (?:the )?(?:(?!and\b|then\b|or\b)[\w-]+ )+to ' + $address + '\.?\z', 'IgnoreCase')
+    $confirmationPattern = '\A(?:email delivery confirmation|confirmation of (?:simulated )?email delivery|' +
+        'confirmation that the email(?: (?:containing|with) (?:(?!and\b|then\b|or\b)[\w-]+ )*[\w-]+)?' +
+        ' (?:has been|was) (?:sent|prepared|delivered)(?: to ' + $address + ')?|' +
+        'confirmation that the (?:(?!and\b|then\b|or\b)[\w-]+ )+email has been submitted for sending)\.?\z'
+    $confirmation = [regex]::Match($step.expected_output, $confirmationPattern, 'IgnoreCase')
+    $recipient = $assignment.Groups['recipient'].Value
+    $confirmedRecipient = $confirmation.Groups['recipient'].Value
+    $proposal = $detail.proposed_action.arguments
+    if (-not $assignment.Success -or -not $confirmation.Success -or
+        ($confirmedRecipient -and $confirmedRecipient -cne $recipient) -or $proposal.to -cne $recipient -or
+        -not $proposal.subject -or -not $proposal.body) {
+        throw 'Delivery assignment or proposed arguments are ambiguous or inconsistent'
+    }
+    $upstream = @($task.plan.subtasks | Where-Object { $_.id -ceq $deps[0] })
+    $reportState = @($task.subtasks | Where-Object { $_.id -ceq $deps[0] -and $_.status -ceq 'done' })
+    $reportPath = "workspace/$key/report.md"
+    if ($upstream.Count -ne 1 -or $upstream[0].specialist -cne 'writer' -or
+        @($upstream[0].inputs | ForEach-Object { $_.Trim() }) -cnotcontains 'tool:write_file' -or
+        @($upstream[0].inputs | ForEach-Object { $_.Trim() }) -ccontains 'tool:send_email' -or
+        $reportState.Count -ne 1 -or -not (Test-Path -LiteralPath $reportPath -PathType Leaf) -or
+        [string]::IsNullOrWhiteSpace((Get-Content -Raw -LiteralPath $reportPath))) {
+        throw 'Expected a completed upstream report-only Writer and its published report'
+    }
+    $rows = Get-Json "/approvals?task_id=$key"
+    $otherDelivery = @($rows | Where-Object { $_.id -cne $detail.id -and $_.trigger -ceq 'sensitive_tool' })
+    if ($otherDelivery.Count -gt 0 -or (Test-Path -LiteralPath (Get-OutboxPath $detail.id))) {
+        throw 'Found another sensitive approval or an existing artifact for this delivery'
+    }
+    $step | Select-Object id,description,expected_output,depends_on | Format-List | Out-Host
+    $proposal | Format-List | Out-Host
+    $detail
 }
 ```
 
@@ -78,18 +127,24 @@ $key = (Post-Json '/tasks' @{goal=$goal}).id
 $approval = Find-EmailApproval $key
 $file = Get-OutboxPath $approval.id
 if (Test-Path -LiteralPath $file) { throw 'Premature outbox artifact' }
-$detail = Get-Json "/approvals/$($approval.id)"
-$detail.proposed_action.arguments | Format-List
+$reportPath = (Resolve-Path "workspace/$key/report.md").Path
+$digest = (Get-FileHash -LiteralPath $reportPath -Algorithm SHA256).Hash
+```
+
+Review the displayed proposal and the published report. Run this block to approve.
+
+```powershell
 $resolved = Post-Json "/approvals/$($approval.id)" @{decision='approve'}
 if ($resolved.status -ne 'resolved' -or $resolved.decision -ne 'approve') { throw 'Decision not recorded' }
 $task = Wait-Task $key $approval.id
 if ($task.status -ne 'completed') { throw "Inspect task $key and its approvals: $($task.status)" }
 $sent = Get-Content -Raw -Encoding UTF8 -LiteralPath $file | ConvertFrom-Json
 foreach ($field in 'to','subject','body') {
-    if ($sent.$field -cne $detail.proposed_action.arguments.$field) { throw "Simulated email differs at $field" }
+    if ($sent.$field -cne $approval.proposed_action.arguments.$field) { throw "Simulated email differs at $field" }
 }
-$report = [IO.File]::ReadAllText((Resolve-Path "workspace/$key/report.md").Path)
-if (-not $report.Trim() -or $report -cne $task.result) { throw 'Published report mismatch' }
+$report = [IO.File]::ReadAllText($reportPath)
+if (-not $report.Trim() -or $report -cne $task.result -or
+    (Get-FileHash -LiteralPath $reportPath -Algorithm SHA256).Hash -cne $digest) { throw 'Published report mismatch' }
 $task | Select-Object id,status,warnings,totals
 ```
 
@@ -100,17 +155,23 @@ $key = (Post-Json '/tasks' @{goal=$goal}).id
 $approval = Find-EmailApproval $key
 $file = Get-OutboxPath $approval.id
 if (Test-Path -LiteralPath $file) { throw 'Premature outbox artifact' }
+$reportPath = (Resolve-Path "workspace/$key/report.md").Path
+$digest = (Get-FileHash -LiteralPath $reportPath -Algorithm SHA256).Hash
+```
+
+Review the displayed proposal and the published report. Run this block to reject.
+
+```powershell
 $resolved = Post-Json "/approvals/$($approval.id)" @{decision='reject';note='Owner rejected simulated delivery.'}
 if ($resolved.status -ne 'resolved' -or $resolved.decision -ne 'reject') { throw 'Decision not recorded' }
 $task = Wait-Task $key $approval.id
-if ($task.status -eq 'awaiting_approval') { throw "Inspect the new pending approval for $key" }
+if ($task.status -ne 'completed') { throw "Inspect task $key and its approvals: $($task.status)" }
 if (Test-Path -LiteralPath $file) { throw 'Rejected email produced an artifact' }
 $step = $task.subtasks | Where-Object id -eq $approval.subtask_id
 if ($step.status -ne 'skipped' -or -not ($task.warnings -match 'rejected the email')) { throw 'Missing skip or warning' }
-if ($task.result) {
-    $report = [IO.File]::ReadAllText((Resolve-Path "workspace/$key/report.md").Path)
-    if ($report -cne $task.result) { throw 'Published report mismatch' }
-}
+$report = [IO.File]::ReadAllText($reportPath)
+if (-not $report.Trim() -or $report -cne $task.result -or
+    (Get-FileHash -LiteralPath $reportPath -Algorithm SHA256).Hash -cne $digest) { throw 'Published report mismatch' }
 $task | Select-Object id,status,error,warnings,totals
 ```
 
@@ -146,4 +207,4 @@ foreach ($phase in 'create','pause','resolve','crash-before-record','finish-befo
 }
 ```
 
-For the separate report and delivery scenario, run the same exit-74 phases with an unused suffix and append `--separate-delivery` to every invocation. This scenario modifies the recipient before resume and verifies the original report digest and the effective multiline email arguments after restart.
+For the separate report and delivery scenario, use a distinct unused suffix for each crash boundary and append `--separate-delivery` to every invocation. The scenario denies the report Writer's out-of-scope call before approval, modifies the designated delivery's recipient before resume, and verifies the original report digest, exact multiline email arguments, and unchanged usage accounting after restart.

@@ -27,6 +27,7 @@ async def phase(name, root, database, *, separate=False):
     decision = "modify" if separate else "approve"
     delivery_step = "s2" if separate else "s1"
     occurrence = "2:1" if separate else "1:2"
+    prior_email_events = ["error", "escalated"] if separate else ["escalated"]
     before = None
     if name == "finish-before-record":
         # Inspect from a fresh process before startup reconciliation can schedule a worker.
@@ -52,7 +53,7 @@ async def phase(name, root, database, *, separate=False):
                 "SELECT status FROM trace_events WHERE task_id=%s AND type='tool_call' "
                 "AND name='send_email' ORDER BY seq",
                 (key,),
-            ).fetchall() == [("escalated",)]
+            ).fetchall() == [(status,) for status in prior_email_events]
         (artifact,) = outbox.iterdir()
         assert artifact.name == sha256(approval_id.encode()).hexdigest() + ".json"
         assert json.loads(artifact.read_bytes()) == effective
@@ -62,8 +63,9 @@ async def phase(name, root, database, *, separate=False):
     if name == "pause":
         script = (
             [
-                delivery_plan(),
+                delivery_plan(submitted=True),
                 write("Verified maintenance report."),
+                tool("send_email", **EMAIL),
                 finish(),
                 accepted(),
                 blocked(),
@@ -153,20 +155,23 @@ async def phase(name, root, database, *, separate=False):
                 assert json.loads(artifact.read_bytes()) == effective
                 report = (root / "workspace" / key / "report.md").read_bytes()
                 assert report.decode() == task["result"]
-                assert "writer: v2" in task["result"]
-                turns = 8 if separate else 5
+                assert "writer: v3" in task["result"]
+                turns = 9 if separate else 5
                 assert task["totals"]["tokens_in"] == 10 * turns
                 assert task["totals"]["tokens_out"] == 3 * turns
                 assert math.isclose(task["totals"]["cost_usd"], 0.0000105 * turns)
                 assert len(fake.requests) == 2
                 events = runner.tasks.tool_events(key)
                 deliveries = [e for e in events if e.name == "send_email"]
-                assert [e.status for e in deliveries] == ["escalated", "ok"]
+                assert [e.status for e in deliveries] == [*prior_email_events, "ok"]
                 assert deliveries[-1].meta["approval_id"] == approval["id"]
                 assert deliveries[-1].meta["subtask_id"] == approval["subtask_id"]
                 assert deliveries[-1].output["path"] == "outbox/" + artifact.name
-                assert all(e.prompt_version == "v2" for e in events)
+                assert all(e.prompt_version == "v3" for e in events)
                 if separate:
+                    assert deliveries[0].meta["subtask_id"] == "s1"
+                    assert deliveries[0].output["error"] == "sensitive_action_out_of_scope"
+                    assert "approval_id" not in deliveries[0].meta
                     thread = {"configurable": {"thread_id": key}}
                     checkpoint = await runner.saver.aget_tuple(thread)
                     state = checkpoint.checkpoint["channel_values"]
