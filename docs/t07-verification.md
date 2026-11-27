@@ -44,6 +44,40 @@ Invoke-RestMethod "$base/analytics/summary" | ConvertTo-Json -Depth 10
 
 If the task pauses, use the T06 guide's helpers on this existing `$taskId`. Inspect the exact proposed payload and confirm its approval-derived outbox path is absent before making an explicit decision. Keep the T06 scope, report, and artifact checks. A read of the trace or either stream leaves the approval pending. [T06 approval procedure](t06-verification.md#manual-procedure)
 
+### Owner modify and reconnect check
+
+Use the new task created above and load the T06 PowerShell helpers. Leave the earlier T07 task and its pending approval untouched. Record the last received SSE ID before resolving this task's approval.
+
+```powershell
+$approval = Find-EmailApproval $taskId
+$file = Get-OutboxPath $approval.id
+if (Test-Path -LiteralPath $file) { throw 'Premature outbox artifact' }
+$reportPath = (Resolve-Path "workspace/$taskId/report.md").Path
+$digest = (Get-FileHash -LiteralPath $reportPath -Algorithm SHA256).Hash
+$proposed = $approval.proposed_action.arguments
+$replacement = Read-Host 'Replacement body for this simulated email'
+if (-not $replacement.Trim() -or $replacement -ceq $proposed.body) { throw 'Enter a different nonempty body' }
+$effective = @{to=$proposed.to; subject=$proposed.subject; body=$replacement}
+```
+
+Review the effective arguments locally, then submit the replacement and check the task, exact outbox content, and unchanged report.
+
+```powershell
+$resolved = Post-Json "/approvals/$($approval.id)" @{decision='modify'; payload=$effective}
+if ($resolved.status -cne 'resolved' -or $resolved.decision -cne 'modify') { throw 'Decision not recorded' }
+$task = Wait-Task $taskId $approval.id
+if ($task.status -cne 'completed' -or $null -ne $task.error -or @($task.subtasks | Where-Object status -ne 'done').Count) { throw 'Expected successful completion of every subtask' }
+$rows = @(Get-Json "/approvals?task_id=$taskId" | Where-Object trigger -eq 'sensitive_tool')
+if ($rows.Count -ne 1 -or $rows[0].id -cne $approval.id) { throw 'Unexpected delivery approval count' }
+$outbox = Get-Content -Raw -Encoding UTF8 -LiteralPath $file | ConvertFrom-Json
+foreach ($field in 'to','subject','body') {
+    if ($outbox.$field -cne $effective[$field]) { throw "Simulated delivery differs at $field" }
+}
+$report = [IO.File]::ReadAllText($reportPath)
+if ($report -cne $task.result -or (Get-FileHash -LiteralPath $reportPath -Algorithm SHA256).Hash -cne $digest) { throw 'Published report mismatch' }
+$task | Select-Object id,status,error,totals
+```
+
 Set `$last` to the last ID from the task stream before reconnecting. Watch the suffix and verify that the cursor event itself does not repeat. For a task still awaiting approval, a quiet suffix is expected until the owner acts.
 
 ```powershell
@@ -53,6 +87,8 @@ $last=Read-Host 'Last SSE id from this task stream'
 ```powershell
 curl.exe --silent --show-error --fail -N --max-time 20 -H "Last-Event-ID: $last" "$base/tasks/$taskId/events"
 ```
+
+For the completed modify run, check that the suffix includes the resolved approval followed by one successful `send_email` trace carrying that approval ID and a final `completed` status. Journal IDs can skip unused positions. The trace and stream should omit the raw recipient and replacement body.
 
 Check the global stream. It projects status and approval summaries and remains open. Record its own cursor separately for global reconnections. The global stream exposes neither trace content nor proposal arguments.
 
@@ -90,7 +126,7 @@ Trace sanitization works on copies. It masks configured keys, recognized secret 
 
 ## Isolated offline PostgreSQL check
 
-Use an isolated local PostgreSQL service and an unused numerical suffix. The first phase creates a scratch database with the old schema and a synthetic historical trace row. The next two phases use fresh application processes to verify additive startup, committed reads during concurrent writes, and task and global cursors across approval resume. FakeLLM and fixture tools supply all responses.
+Use an isolated local PostgreSQL service and an unused numerical suffix. For a non-default service, set `POSTGRES_HOST`, `POSTGRES_PORT`, and `POSTGRES_PASSWORD` in the shell. The script skips `.env`. The first phase creates a scratch database with the old schema and a synthetic historical trace row. The next two phases use fresh application processes to verify additive startup, committed reads during concurrent writes, and task and global cursors across a `modify` approval. They check the exact effective outbox payload and receipt, the unchanged report digest, redaction, and the exclusive SSE suffix across a deduplicated approval barrier. FakeLLM and fixture tools supply all responses.
 
 ```powershell
 $env:PYTHONPATH='.;tests'; $suffix=85; foreach($phase in 'seed','pause','resume') { & .\.venv\Scripts\python.exe -B tests/t07_postgres_check.py $phase $suffix; if($LASTEXITCODE -ne 0) { throw "$phase failed with exit $LASTEXITCODE" } }

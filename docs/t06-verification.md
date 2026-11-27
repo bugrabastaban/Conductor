@@ -184,7 +184,7 @@ Expect completion with a warning when the report was accepted and only email del
 
 ## Offline PostgreSQL restart check
 
-The following creates an isolated local verification database and scratch workspace, leaving them available for inspection. Choose an unused positive integer suffix. All model responses are scripted and tools run in fixture mode. The crash phase deliberately terminates only its own verification process with exit code 73 after the simulated artifact and its successful trace have been committed.
+The following creates an isolated local verification database and scratch workspace, leaving them available for inspection. Choose an unused positive integer suffix. For a non-default service, set `POSTGRES_HOST`, `POSTGRES_PORT`, and `POSTGRES_PASSWORD` in the shell. The script skips `.env`. All model responses are scripted and tools run in fixture mode. The crash phase deliberately terminates only its own verification process with exit code 73 after the simulated artifact and its successful trace have been committed.
 
 ```powershell
 $env:PYTHONPATH = '.;tests'
@@ -212,7 +212,7 @@ foreach ($phase in 'create','pause','resolve','crash-before-record','finish-befo
 }
 ```
 
-For the separate report and delivery scenario, use a distinct unused suffix for each crash boundary and append `--separate-delivery` to every invocation. The scenario uses the qualified delivery confirmation from the fourth live run. It denies the report Writer's out-of-scope call before approval, modifies the designated delivery's recipient before resume, and verifies the exact multiline email arguments. Both finish phases check the original report digest, outbox file identity and modification time, one successful delivery record, and unchanged usage accounting.
+For the separate report and delivery scenario, use a distinct unused suffix for each crash boundary and append `--separate-delivery` to every invocation. The scenario uses a delivery confirmation with “sent successfully” and an explicit matching recipient. It denies the report Writer's out-of-scope call before approval, modifies the designated delivery's recipient and body before resume, and verifies the exact multiline email arguments. Both finish phases check the original report digest, outbox file identity and modification time, one successful delivery record, and unchanged usage accounting.
 
 ## Offline historical regressions
 
