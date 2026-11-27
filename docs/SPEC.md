@@ -107,6 +107,8 @@ A sensitive tool call is eligible for approval only when the validated plan decl
 
 The tool executor checks `sensitive` before running a tool. If true and there is no approved `Approval` for exactly this call (same task, subtask, tool, arguments hash), the executor does not run the tool: it raises a gate signal that the graph turns into an `approve_action` approval (section 8). After approval the executor runs the tool with the approved (possibly modified) arguments and records the approval id in the `tool_call` event.
 
+For a Writer subtask that requires both a report and delivery, `send_email` requires a verified write of the current attempt's report draft before requesting approval. Before creating a new outbox artifact, the executor must revalidate the same draft against its receipt. If either check fails, return a structured, recoverable prerequisite error without requesting a new sensitive approval or creating an outbox artifact.
+
 ---
 
 ## 5. Agents
