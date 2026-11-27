@@ -22,6 +22,7 @@ from conductor.tools.schemas import SendEmailInput
 def app_for(root, script, saver=None, **settings):
     fake = FakeLLM(script)
     app = create_app(
+        memory_enabled=False,
         settings=config(root, **settings),
         database_url=f"sqlite:///{(root / 'tasks.db').as_posix()}",
         workspace=root / "workspace",

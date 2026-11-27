@@ -53,7 +53,11 @@ def main():
             return await FakeLLM([decision]).generate(request)
 
     app = create_app(
-        settings=config, database_url=url, workspace=ROOT / "workspace", factory=ScriptedProvider
+        memory_enabled=False,
+        settings=config,
+        database_url=url,
+        workspace=ROOT / "workspace",
+        factory=ScriptedProvider,
     )
     if operation == "serve":
         uvicorn.run(app, host="127.0.0.1", port=8000, loop="asyncio:SelectorEventLoop")

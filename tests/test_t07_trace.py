@@ -28,6 +28,7 @@ NOW = datetime(2026, 1, 2, tzinfo=UTC)
 def app_for(root, script):
     fake = FakeLLM(script)
     app = create_app(
+        memory_enabled=False,
         settings=config(root),
         database_url=f"sqlite:///{(root / 'db').as_posix()}",
         workspace=root / "workspace",
@@ -74,6 +75,7 @@ def test_parallel_trace_parents_and_task_sequence(tmp_path):
 
     script = Script()
     app = create_app(
+        memory_enabled=False,
         settings=config(tmp_path),
         database_url=f"sqlite:///{(tmp_path / 'db').as_posix()}",
         workspace=tmp_path / "workspace",
@@ -264,6 +266,7 @@ def test_new_trace_masks_model_and_tool_payloads_without_changing_execution(tmp_
     )
     cfg = config(tmp_path).model_copy(update={"gemini_api_key": SecretStr(secret)})
     app = create_app(
+        memory_enabled=False,
         settings=cfg,
         database_url=f"sqlite:///{(tmp_path / 'db').as_posix()}",
         workspace=tmp_path / "workspace",

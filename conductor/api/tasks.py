@@ -18,7 +18,8 @@ Service = Annotated[TaskService, Depends(service)]
 
 @router.post("/tasks", status_code=201)
 async def create(body: TaskCreate, runner: Service) -> Task:
-    return runner.submit(body)
+    async with runner.lifecycle:
+        return runner.submit(body)
 
 
 @router.get("/tasks")

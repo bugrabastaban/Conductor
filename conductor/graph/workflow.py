@@ -26,6 +26,7 @@ from conductor.graph.decisions import apply_decisions, requests
 from conductor.graph.requirements import StepRequirements, delivery_recipient, step_requirements
 from conductor.graph.state import RETRYABLE_EXECUTION_ERRORS, Job, Outcome, State, Usage
 from conductor.llm.base import StructuredOutputError
+from conductor.memory.service import MemoryService
 from conductor.schemas import (
     Approval,
     ApprovalTrigger,
@@ -66,7 +67,7 @@ def delivery_scope(
 
 def summarize(state: State) -> State:
     usages = [state.get("planning_usage", Usage())]
-    warnings: list[str] = []
+    warnings = list(state.get("memory_warnings", []))
     for key in sorted(state.get("outcomes", {})):
         outcome = state["outcomes"][key]
 
@@ -127,6 +128,8 @@ async def run_graph(
     read_decision: Callable[[str], Approval] | None = None,
     resume: bool = False,
     trace: TaskTrace | None = None,
+    memory: MemoryService | None = None,
+    user_id: str = "demo",
 ) -> State:
     accounting = meters if meters is not None else {}
     workers: set[asyncio.Task[Any]] = set()
@@ -149,11 +152,51 @@ async def run_graph(
             else "v1",
         }
 
+    async def retrieve_memory(state: State) -> State:
+        assert memory is not None
+        node = CURRENT_NODE.get()
+        try:
+            memories = await memory.retrieve(
+                user_id, state["goal"], config.memory_top_k, config.memory_min_relevance
+            )
+        except Exception:
+            if node is not None:
+                node.emit(
+                    TraceType.MEMORY_RETRIEVED,
+                    "memory_retrieved",
+                    "result",
+                    status="warning",
+                    output={"code": "memory_retrieval_failed"},
+                )
+            return {
+                "memory_warnings": ["Memory retrieval failed. Planning continued without memory."]
+            }
+        if node is not None:
+            node.emit(
+                TraceType.MEMORY_RETRIEVED,
+                "memory_retrieved",
+                "result",
+                output={
+                    "count": len(memories),
+                    "items": [
+                        {
+                            "id": item.id,
+                            "task_id": item.task_id,
+                            "kind": item.kind,
+                            "text": item.text,
+                        }
+                        for item in memories
+                    ],
+                },
+            )
+        return {"memories": [*memories]}
+
     async def plan(state: State) -> State:
         meter = new_meter("supervisor")
         try:
             draft = await supervisor.plan(
                 state["goal"],
+                state.get("memories", []),
                 observe=meter.observe,
                 prompt_version=PROMPT_VERSION
                 if state.get("writer_prompt_version") == "v3"
@@ -611,7 +654,12 @@ async def run_graph(
     builder.add_node("synthesis", traced_async("synthesis", synthesis))
     builder.add_node("deliver", traced_async("deliver", deliver))
     builder.add_edge(START, "intake")
-    builder.add_edge("intake", "plan")
+    if memory is not None:
+        builder.add_node("retrieve_memory", traced_async("retrieve_memory", retrieve_memory))
+        builder.add_edge("intake", "retrieve_memory")
+        builder.add_edge("retrieve_memory", "plan")
+    else:
+        builder.add_edge("intake", "plan")
     builder.add_edge("plan", "validate_plan")
     builder.add_conditional_edges(
         "validate_plan",

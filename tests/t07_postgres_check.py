@@ -133,6 +133,7 @@ async def exercise(name, database, root):
     )
     fake = FakeLLM(script)
     app = create_app(
+        memory_enabled=False,
         settings=Settings(
             _env_file=None,
             cache_dir=root / "cache",

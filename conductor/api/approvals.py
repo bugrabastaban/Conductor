@@ -26,13 +26,14 @@ async def detail(key: str, runner: Service) -> Approval:
 
 @router.post("/{key}")
 async def resolve(key: str, body: Resolution, runner: Service) -> Approval:
-    try:
-        record = runner.approvals.resolve(key, body)
-    except KeyError:
-        raise HTTPException(404, "approval_not_found") from None
-    except AlreadyResolved:
-        raise HTTPException(409, "already_resolved") from None
-    except ValueError:
-        raise HTTPException(422, "invalid_payload") from None
-    runner.fill()
-    return record
+    async with runner.lifecycle:
+        try:
+            record = runner.approvals.resolve(key, body)
+        except KeyError:
+            raise HTTPException(404, "approval_not_found") from None
+        except AlreadyResolved:
+            raise HTTPException(409, "already_resolved") from None
+        except ValueError:
+            raise HTTPException(422, "invalid_payload") from None
+        runner.fill()
+        return record

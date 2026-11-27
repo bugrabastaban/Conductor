@@ -126,6 +126,7 @@ def make_app(path):
         ]
     )
     return create_app(
+        memory_enabled=False,
         settings=config(path),
         database_url=f"sqlite:///{(path / 'offline.db').as_posix()}",
         workspace=path / "workspace",

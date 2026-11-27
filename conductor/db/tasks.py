@@ -5,13 +5,28 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select, update
+from pydantic import JsonValue
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.orm import Session, sessionmaker
 
-from conductor.db.models import ActiveSegmentRow, TaskRow, TraceEventRow
+from conductor.db.models import (
+    ActiveSegmentRow,
+    ApprovalRow,
+    MemoryWriteRow,
+    TaskEventRow,
+    TaskRow,
+    TraceEventRow,
+)
 from conductor.graph.state import State
 from conductor.runtime import Clock, IdGenerator
-from conductor.schemas import Task, TaskCreate, TaskStatus, TraceEvent, TraceStatus, TraceType
+from conductor.schemas import (
+    Task,
+    TaskCreate,
+    TaskStatus,
+    TraceEvent,
+    TraceStatus,
+    TraceType,
+)
 from conductor.trace.recorder import DatabaseTraceRecorder, trace_snapshot
 
 
@@ -143,7 +158,15 @@ class Tasks:
             self.trace.status(session, row.id, row.status)
             return snapshot(row)
 
-    def progress(self, key: str, state: State, elapsed_ms: float, *, final: bool = False) -> None:
+    def progress(
+        self,
+        key: str,
+        state: State,
+        elapsed_ms: float,
+        *,
+        final: bool = False,
+        queue_memory: bool = False,
+    ) -> None:
         values: dict[str, Any] = {"duration_ms": elapsed_ms}
         if "plan" in state:
             plan = state["plan"]
@@ -195,8 +218,72 @@ class Tasks:
             if final:
                 assert isinstance(status, str)
                 self._terminal(session, key, status, values.get("error"))
+                if status == "completed" and queue_memory:
+                    session.add(MemoryWriteRow(task_id=key, created_at=self.clock.now()))
             elif status is not None and status != previous:
                 self.trace.status(session, key, status)
+
+    def memory_work(self, key: str) -> tuple[datetime, builtins.list[JsonValue] | None] | None:
+        with self.sessions() as session:
+            row = session.get(MemoryWriteRow, key)
+            if row is None:
+                return None
+            created = row.created_at
+            return created if created.tzinfo is not None else created.replace(tzinfo=UTC), row.items
+
+    def pending_memory(self) -> builtins.list[Task]:
+        with self.sessions() as session:
+            return [
+                snapshot(row)
+                for row in session.scalars(
+                    select(TaskRow).join(MemoryWriteRow).order_by(TaskRow.id)
+                )
+            ]
+
+    def stage_memory(self, key: str, items: builtins.list[JsonValue]) -> None:
+        with self.sessions.begin() as session:
+            row = session.get(MemoryWriteRow, key)
+            if row is None:
+                raise RuntimeError("Memory work is missing")
+            row.items = items
+
+    def finish_memory(self, key: str, state: State, elapsed_ms: float, event: TraceEvent) -> None:
+        with self.sessions.begin() as session:
+            row = session.get(TaskRow, key)
+            job = session.get(MemoryWriteRow, key)
+            if row is None or row.status != "completed" or job is None:
+                return
+            totals = state["totals"]
+            row.tokens_in, row.tokens_out, row.cost_usd = (
+                totals.tokens_in,
+                totals.tokens_out,
+                totals.cost_usd,
+            )
+            row.warnings = state["warnings"]
+            row.duration_ms = max(row.duration_ms, elapsed_ms)
+            self.trace.append(session, event, operation="memory:write:result")
+            session.delete(job)
+
+    def reset(self) -> None:
+        with self.sessions.begin() as session:
+            if session.get_bind().dialect.name == "postgresql":
+                # The pinned Postgres checkpointer stores these in the same database.
+                for statement in (
+                    "DELETE FROM checkpoint_writes",
+                    "DELETE FROM checkpoint_blobs",
+                    "DELETE FROM checkpoints",
+                ):
+                    session.execute(text(statement))
+            for table in (
+                TaskEventRow,
+                TraceEventRow,
+                ApprovalRow,
+                ActiveSegmentRow,
+                MemoryWriteRow,
+                TaskRow,
+            ):
+                session.execute(delete(table))
+            # Preserve the global cursor high-water mark for open SSE consumers.
 
     def _terminal(self, session: Session, key: str, status: str, error: str | None) -> None:
         parent = session.scalar(

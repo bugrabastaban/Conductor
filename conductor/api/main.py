@@ -21,6 +21,7 @@ from starlette.responses import Response
 from conductor.api.analytics import router as analytics_router
 from conductor.api.approvals import router as approval_router
 from conductor.api.events import router as events_router
+from conductor.api.memories import router as memory_router
 from conductor.api.tasks import router
 from conductor.config.providers import make_live_calls, make_llm_provider
 from conductor.config.settings import Settings
@@ -29,6 +30,9 @@ from conductor.db.tasks import Tasks
 from conductor.graph.service import TaskService
 from conductor.graph.state import checkpoint_serializer
 from conductor.llm.base import LLMProvider
+from conductor.memory.embedding import EmbeddingProvider, MiniLM
+from conductor.memory.service import MemoryService
+from conductor.memory.store import MemoryStore
 from conductor.runtime import Clock, IdGenerator, RealClock, RealIdGenerator
 
 
@@ -41,6 +45,8 @@ def create_app(
     clock: Clock | None = None,
     ids: IdGenerator | None = None,
     checkpoint_saver: BaseCheckpointSaver[Any] | None = None,
+    embeddings: EmbeddingProvider | None = None,
+    memory_enabled: bool = True,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -74,28 +80,39 @@ def create_app(
                 application.state.sessions = sessions
                 calls = make_live_calls(config)
                 application.state.live_calls = calls
+                tasks = Tasks(
+                    sessions,
+                    clock or RealClock(),
+                    ids or RealIdGenerator(),
+                    [
+                        secret.get_secret_value()
+                        for secret in (
+                            config.gemini_api_key,
+                            config.groq_api_key,
+                            config.tavily_api_key,
+                            config.postgres_password,
+                        )
+                        if secret is not None
+                    ]
+                    + ([url.password] if url.password else []),
+                )
+                memory = (
+                    MemoryService(
+                        MemoryStore(config.memory_dir),
+                        embeddings if embeddings is not None else MiniLM(config.embedding_model),
+                        tasks.trace.secrets,
+                    )
+                    if memory_enabled
+                    else None
+                )
                 service = TaskService(
-                    Tasks(
-                        sessions,
-                        clock or RealClock(),
-                        ids or RealIdGenerator(),
-                        [
-                            secret.get_secret_value()
-                            for secret in (
-                                config.gemini_api_key,
-                                config.groq_api_key,
-                                config.tavily_api_key,
-                                config.postgres_password,
-                            )
-                            if secret is not None
-                        ]
-                        + ([url.password] if url.password else []),
-                    ),
+                    tasks,
                     config,
                     calls,
                     factory or (lambda: make_llm_provider(config)),
                     saver,
                     workspace,
+                    memory=memory,
                 )
                 application.state.task_service = service
                 await service.reconcile()
@@ -112,6 +129,7 @@ def create_app(
     application.include_router(approval_router)
     application.include_router(events_router)
     application.include_router(analytics_router)
+    application.include_router(memory_router)
 
     @application.exception_handler(RequestValidationError)
     async def safe_validation_error(request: Request, error: RequestValidationError) -> Response:

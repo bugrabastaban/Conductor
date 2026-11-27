@@ -152,10 +152,26 @@ class LiveCalls:
             remaining = await self._wait(history[0] + 60 - now, remaining, attempts, last_status)
 
     async def generate(
-        self, provider: str, request: LLMRequest, factory: Callable[[], LLMProvider]
+        self,
+        provider: str,
+        request: LLMRequest,
+        factory: Callable[[], LLMProvider],
+        *,
+        protect: Callable[[LLMResponse], LLMResponse] | None = None,
+        prompt_preview: str | None = None,
     ) -> LLMResponse:
         async def invoke() -> LLMResponse:
             return await factory().generate(request)
+
+        original_text: str | None = None
+
+        def validate(response: LLMResponse) -> LLMResponse:
+            nonlocal original_text
+            response.validated(request)
+            if protect is None:
+                return response
+            original_text = response.text
+            return protect(response)
 
         identity = _identity(request)
         node = CURRENT_NODE.get()
@@ -165,12 +181,16 @@ class LiveCalls:
                 identity,
                 invoke,
                 LLMResponse,
-                validate=lambda response: response.validated(request),
+                validate=validate,
             )
         key = f"llm:{node.next_call()}:{_digest(provider, identity)}"
         prompt = json.dumps(
             {"messages": identity["messages"], "tools": identity["tools"]}, ensure_ascii=False
         )
+        trace_input = {"messages": identity["messages"], "tools": identity["tools"]}
+        if prompt_preview is not None:
+            # Preserve the actual user message at the front of the bounded trace preview.
+            trace_input = {"planner_user_message": prompt_preview, **trace_input}
         started = self.clock()
 
         def observe(result: LLMResponse) -> None:
@@ -183,7 +203,9 @@ class LiveCalls:
                 result.tokens_in,
                 result.tokens_out,
                 prompt=prompt,
-                response=result.text or json.dumps(output["tool_calls"]),
+                response=original_text
+                if original_text is not None
+                else result.text or json.dumps(output["tool_calls"]),
                 cached=result.cached,
             )
             record = node.emit(
@@ -191,7 +213,7 @@ class LiveCalls:
                 "generate",
                 key,
                 billable=not result.cached,
-                input={"messages": identity["messages"], "tools": identity["tools"]},
+                input=trace_input,
                 output=output,
                 latency_ms=0 if result.cached else result.latency_ms,
                 tokens_in=costs.tokens_in,
@@ -239,7 +261,7 @@ class LiveCalls:
                 identity,
                 invoke,
                 LLMResponse,
-                validate=lambda response: response.validated(request),
+                validate=validate,
                 observe=observe,
                 on_http_error=retry,
             )
@@ -260,8 +282,11 @@ class LiveCalls:
                 key,
                 billable=usage is not None and not cached,
                 status="error",
-                input={"messages": identity["messages"], "tools": identity["tools"]},
-                output={"text": error.received, "code": "invalid_structured_output"},
+                input=trace_input,
+                output={
+                    "text": error.received if protect is None else None,
+                    "code": "invalid_structured_output",
+                },
                 latency_ms=0 if cached else max(0, (self.clock() - started) * 1000),
                 tokens_in=costs.tokens_in,
                 tokens_out=costs.tokens_out,

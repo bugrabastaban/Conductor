@@ -102,6 +102,7 @@ class State(TypedDict, total=False):
     task_id: str
     goal: str
     memories: list[MemorySeed | Memory]
+    memory_warnings: list[str]
     writer_prompt_version: str
     reviewer_prompt_version: str
     intents: list[dict[str, JsonValue]]

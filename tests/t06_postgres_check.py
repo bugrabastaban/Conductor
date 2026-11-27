@@ -107,7 +107,11 @@ async def phase(name, root, database, *, separate=False, modify=False):
         tavily_api_key=None,
     )
     app = create_app(
-        settings=cfg, database_url=database, workspace=root / "workspace", factory=lambda: fake
+        memory_enabled=False,
+        settings=cfg,
+        database_url=database,
+        workspace=root / "workspace",
+        factory=lambda: fake,
     )
     if name in ("crash", "crash-before-record"):
         original = Tasks.record

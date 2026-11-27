@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
+from pydantic import ValidationError
 
 from conductor.agents.specialists import Meter, SpecialistLoop
 from conductor.agents.supervisor import Supervisor
@@ -20,9 +21,10 @@ from conductor.graph.decisions import requests
 from conductor.graph.report import TaskWorkspace
 from conductor.graph.state import State, Usage
 from conductor.graph.workflow import latest_outcomes, run_graph, summarize, usage_summary
-from conductor.llm.base import LLMProvider
+from conductor.llm.base import LLMProvider, StructuredOutputError
 from conductor.llm.live import LiveCalls, ReplayMiss, RetryExhausted
-from conductor.schemas import ApprovalTrigger, Task, TaskCreate
+from conductor.memory.service import EXTRACT_VERSION, Extraction, MemoryService
+from conductor.schemas import ApprovalTrigger, Task, TaskCreate, TraceStatus, TraceType
 from conductor.tools.builtins import make_tool_executor
 from conductor.trace.context import TaskTrace
 
@@ -37,14 +39,22 @@ class TaskService:
         saver: BaseCheckpointSaver[Any],
         workspace: Path,
         monotonic: Callable[[], float] = time.monotonic,
+        *,
+        memory: MemoryService | None = None,
     ) -> None:
         self.tasks, self.settings, self.calls, self.factory = tasks, settings, calls, factory
         self.approvals = Approvals(tasks, settings.max_subtasks)
         self.saver, self.workspace, self.time = saver, workspace, monotonic
         self.active: set[asyncio.Task[None]] = set()
         self.closing = False
+        self.resetting = False
+        self.lifecycle = asyncio.Lock()
+        self.memory = memory
 
     async def reconcile(self) -> None:
+        if self.memory is not None:
+            for task in self.tasks.pending_memory():
+                await self.write_memory(task)
         for key in self.tasks.recoverable():
             cp = await self.saver.aget_tuple({"configurable": {"thread_id": key}})
             if cp is None:
@@ -82,7 +92,10 @@ class TaskService:
         return task
 
     def fill(self) -> None:
-        while not self.closing and len(self.active) < self.settings.max_concurrent_tasks:
+        while (
+            not (self.closing or self.resetting)
+            and len(self.active) < self.settings.max_concurrent_tasks
+        ):
             task = self.tasks.claim()
             if task is None:
                 break
@@ -100,6 +113,103 @@ class TaskService:
         for worker in workers:
             worker.cancel()
         await asyncio.gather(*workers, return_exceptions=True)
+
+    async def reset(self) -> None:
+        async with self.lifecycle:
+            self.resetting = True
+            try:
+                # No new submissions or resolutions can schedule workers while this lock is held.
+                if self.active:
+                    await asyncio.wait(tuple(self.active))
+                if self.memory is not None:
+                    self.memory.store.clear()
+                with self.tasks.sessions() as session:
+                    sqlite = session.get_bind().dialect.name == "sqlite"
+                if sqlite:
+                    threads = {
+                        checkpoint.config["configurable"]["thread_id"]
+                        async for checkpoint in self.saver.alist(None)
+                    }
+                    for thread in threads:
+                        await self.saver.adelete_thread(thread)
+                self.tasks.reset()
+            finally:
+                self.resetting = False
+                self.fill()
+
+    async def write_memory(self, task: Task) -> None:
+        if self.memory is None or not task.use_memory or task.status != "completed":
+            return
+        pending = self.tasks.memory_work(task.id)
+        if pending is None:
+            return
+        created, staged = pending
+        started = self.time()
+        trace = TaskTrace(self.tasks.trace, task.id, self.tasks.clock, self.tasks.ids, self.time)
+        warning = None
+        code = None
+        items = []
+        with trace.node(
+            "write_memory", "memory:write", agent="memory", version=EXTRACT_VERSION
+        ) as node:
+            try:
+                async with asyncio.timeout(min(self.settings.task_timeout_s, 60)):
+                    if staged is None:
+                        tools: dict[str, list[str]] = {"ok": [], "error": []}
+                        for event in self.tasks.tool_events(task.id):
+                            if event.status in tools and event.name not in tools[event.status]:
+                                tools[event.status].append(event.name)
+                        lessons = await self.memory.extract(
+                            task,
+                            tools,
+                            self.calls,
+                            self.settings.llm_provider,
+                            self.settings.llm_model,
+                            self.factory,
+                        )
+                        self.tasks.stage_memory(
+                            task.id, [lesson.model_dump(mode="json") for lesson in lessons]
+                        )
+                    else:
+                        lessons = Extraction.model_validate({"items": staged}).items
+                    items = await self.memory.publish(task, lessons, created)
+            except (StructuredOutputError, ValidationError):
+                code = "memory_extraction_invalid"
+                warning = "Memory extraction returned invalid output."
+            except Exception:
+                code = "memory_write_failed"
+                warning = "Memory could not be saved. The completed report remains available."
+            if code:
+                node.status = TraceStatus.WARNING
+            elapsed = max(0.0, (self.time() - started) * 1000)
+            state = self.measured(
+                {
+                    "task_id": task.id,
+                    "totals": Usage(),
+                    "warnings": [*task.warnings, *([warning] if warning else [])],
+                }
+            )
+            self.tasks.finish_memory(
+                task.id,
+                state,
+                task.totals.duration_ms + elapsed,
+                self.tasks.event(
+                    task.id,
+                    TraceType.MEMORY_WRITTEN,
+                    "memory_written",
+                    node.status,
+                    parent_id=node.parent,
+                    agent="memory",
+                    prompt_version=EXTRACT_VERSION,
+                    latency_ms=elapsed,
+                    output={
+                        "count": len(items),
+                        "ids": [item.id for item in items],
+                        "code": code,
+                    },
+                ),
+            )
+            self.notify_budget({**state, "goal": task.goal}, task.totals.duration_ms + elapsed)
 
     def notify_budget(self, state: State, elapsed: float) -> None:
         cost = state.get("totals")
@@ -230,6 +340,8 @@ class TaskService:
                     meters,
                     read_decision=self.approvals.get,
                     resume=snapshot is not None,
+                    memory=self.memory if task.use_memory else None,
+                    user_id=task.user_id,
                     trace=TaskTrace(
                         self.tasks.trace, task.id, self.tasks.clock, self.tasks.ids, self.time
                     ),
@@ -260,8 +372,23 @@ class TaskService:
             warnings.append("Execution stopped early; usage includes only observed responses.")
             state = {**latest, **usage_summary(usages, warnings), **state}
         state = self.measured({**state, "task_id": task.id})
-        self.tasks.progress(task.id, state, elapsed(), final=True)
+        self.tasks.progress(
+            task.id,
+            state,
+            elapsed(),
+            final=True,
+            queue_memory=self.memory is not None and task.use_memory,
+        )
         self.notify_budget({**state, "task_id": task.id, "goal": task.goal}, elapsed())
+        if (
+            self.memory is not None
+            and task.use_memory
+            and not state.get("error")
+            and not state.get("rejected")
+        ):
+            completed = self.tasks.get(task.id)
+            if completed is not None:
+                await self.write_memory(completed)
         if retry_error is not None:
             model = self.settings.llm_model
             diagnostic: dict[str, str | int | None] = {

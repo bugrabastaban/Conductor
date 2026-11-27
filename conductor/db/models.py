@@ -31,6 +31,17 @@ class TaskRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class MemoryWriteRow(Base):
+    """Durable post-completion work, with its validated batch staged before publication."""
+
+    __tablename__ = "task_memory_writes"
+    task_id: Mapped[str] = mapped_column(
+        ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    items: Mapped[list[JsonValue] | None] = mapped_column(JSON, nullable=True)
+
+
 class TraceEventRow(Base):
     __tablename__ = "trace_events"
     __table_args__ = (UniqueConstraint("task_id", "seq"),)
