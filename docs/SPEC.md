@@ -226,7 +226,7 @@ Task timeout: exceeding `task_timeout_s` (excluding time spent waiting for appro
 | Trigger | Level | Condition |
 |---|---|---|
 | `low_plan_confidence` | `approve_plan` | `plan.confidence < plan_confidence_min`. Execution does not start before approval. |
-| `repeated_subtask_failure` | `approve_action` | A subtask failed on both attempts, or an automatic retry is suppressed because a verified successful sensitive delivery has already occurred and subsequent completion validation failed. |
+| `repeated_subtask_failure` | `approve_action` | A subtask failed on both attempts, or an otherwise eligible automatic retry is suppressed because a verified successful sensitive delivery has already occurred and the subtask subsequently failed. |
 | `sensitive_tool` | `approve_action` | A sensitive tool call is about to run. |
 | `low_review_score` | `approve_action` | Reviewer still rejects after `max_review_cycles`. |
 | `budget_exceeded` | `notify` | Notional cost passes `soft_budget_usd`. Execution continues. |
