@@ -1,5 +1,6 @@
 import asyncio
 import json
+from dataclasses import replace
 from hashlib import sha256
 
 import pytest
@@ -10,8 +11,12 @@ from test_review_graph import rejected
 from test_task_lifecycle import config
 
 from conductor.api.main import create_app
+from conductor.graph.requirements import StepRequirements, delivery_recipient, step_requirements
 from conductor.graph.state import checkpoint_serializer
 from conductor.llm.base import FakeLLM
+from conductor.schemas import Plan, Specialist
+from conductor.tools.approval import approved_call, arguments_hash
+from conductor.tools.schemas import SendEmailInput
 
 
 def app_for(root, script, saver=None, **settings):
@@ -335,7 +340,13 @@ DELIVERY_CONFIRMATION = "The authorized simulated email was prepared."
 
 
 def delivery_plan(
-    *, report_write=True, combined=False, ambiguous=False, submitted=False, qualified=False
+    *,
+    report_write=True,
+    combined=False,
+    ambiguous=False,
+    submitted=False,
+    qualified=False,
+    successfully=False,
 ):
     writer = sub(1, tools=["write_file"] if report_write else [])
     delivery = sub(2, deps=[1], tools=["send_email", "write_file"] if combined else ["send_email"])
@@ -347,8 +358,9 @@ def delivery_plan(
         else "Confirmation that the email containing the summary has been sent to ops@example.test."
     )
     if qualified:
+        adverb = " successfully" if successfully else ""
         delivery["expected_output"] = (
-            "Confirmation that the recommendation email has been sent to ops@example.test."
+            f"Confirmation that the recommendation email has been sent{adverb} to ops@example.test."
         )
     if ambiguous:
         delivery["description"] += " Write a new report."
@@ -364,6 +376,136 @@ def submit_delivery(client):
 def delivery_outcome(client, key):
     checkpoint = client.app.state.task_service.saver.get_tuple({"configurable": {"thread_id": key}})
     return checkpoint.checkpoint["channel_values"]["outcomes"]["s2"]
+
+
+@pytest.mark.parametrize(
+    "confirmation,change,recipient",
+    [
+        ("has been sent", None, "ops@example.test"),
+        ("has been sent successfully to ops@example.test", None, "ops@example.test"),
+        ("was prepared successfully to ops@example.test", None, "ops@example.test"),
+        ("was delivered successfully to ops@example.test", None, "ops@example.test"),
+        ("has been sent successfully to other@example.test", None, None),
+        ("has been sent successfully and a new report was written", None, None),
+        ("has been sent successfully", "undeclared", None),
+        ("has been sent successfully", "no_dependency", None),
+        ("has been sent successfully", "non_writer_dependency", None),
+        ("has been sent successfully", "non_writer_delivery", None),
+        ("has been sent successfully", "combined", None),
+    ],
+)
+def test_delivery_confirmation_requires_narrow_assignment(confirmation, change, recipient):
+    plan = Plan.model_validate_json(delivery_plan(combined=change == "combined").text)
+    report, delivery = plan.subtasks
+    delivery.expected_output = f"Confirmation that the recommendation email {confirmation}."
+    if change == "undeclared":
+        delivery.inputs.remove("tool:send_email")
+    elif change == "no_dependency":
+        delivery.depends_on = []
+    elif change == "non_writer_dependency":
+        report.specialist = Specialist.ANALYST
+    elif change == "non_writer_delivery":
+        delivery.specialist = Specialist.ANALYST
+    assert delivery_recipient(delivery, report) == recipient
+    requirements = step_requirements(plan, delivery)
+    if recipient:
+        assert requirements == StepRequirements(delivery=True, upstream_report_id=report.id)
+    elif change == "non_writer_delivery":
+        assert requirements == StepRequirements()
+    else:
+        assert requirements == StepRequirements(report=True, delivery=change != "undeclared")
+
+
+@pytest.mark.parametrize("decision", ["modify", "approve"])
+def test_sent_successfully_completes_with_exact_approval(tmp_path, decision):
+    report_step = sub(3, deps=[2], tools=["write_file"])
+    delivery = sub(4, deps=[3], tools=["send_email"])
+    delivery["inputs"].append("s3")
+    delivery["description"] = "Email the final recommendation report to team@example.com."
+    delivery["expected_output"] = (
+        "Confirmation that the recommendation email has been sent successfully."
+    )
+    proposal = SendEmailInput.model_validate(EMAIL)
+    effective = (
+        SendEmailInput.model_validate({**EMAIL, "body": "Replacement body\nApproved by the owner."})
+        if decision == "modify"
+        else proposal
+    )
+    app, fake = app_for(
+        tmp_path,
+        [
+            draft(sub(1, "researcher"), sub(2, "analyst", [1]), report_step, delivery),
+            finish("Verified sources"),
+            accepted(),
+            finish("Verified calculations"),
+            accepted(),
+            write(),
+            finish(),
+            accepted(),
+            tool("send_email", **EMAIL),
+            finish(DELIVERY_CONFIRMATION, email_only=True),
+            accepted(),
+        ],
+    )
+    with TestClient(app) as client:
+        key = submit(client)
+        runner = app.state.task_service
+        report = tmp_path / "workspace" / key / "report.md"
+        before = report.read_bytes()
+        outbox = tmp_path / "workspace" / "outbox"
+        (approval,) = pending(client, key)
+        assert (approval["subtask_id"], approval["trigger"]) == ("s4", "sensitive_tool")
+        assert approval["proposed_action"]["occurrence"] == "1:1"
+        assert not list(outbox.glob("*.json"))
+        payload = {"payload": effective.model_dump()} if decision == "modify" else {}
+        client.post(
+            "/approvals/" + approval["id"], json={"decision": decision, **payload}
+        ).raise_for_status()
+        drain(client)
+
+        task = client.get("/tasks/" + key).json()
+        checkpoint = runner.saver.get_tuple({"configurable": {"thread_id": key}})
+        state = checkpoint.checkpoint["channel_values"]
+        rows = runner.tasks.trace.events(key)
+        failures = [
+            row.name for row in rows if row.type == "error" or row.name == "specialist_retry"
+        ]
+        assert task["status"] == "completed", (task["status"], failures)
+        assert task["error"] is None and not task["warnings"]
+        assert [(s["id"], s["status"]) for s in task["subtasks"]] == [
+            (f"s{i}", "done") for i in range(1, 5)
+        ]
+        assert before == report.read_bytes() == task["result"].encode()
+        (resolved,) = client.get("/approvals", params={"task_id": key}).json()
+        assert (resolved["id"], resolved["decision"]) == (approval["id"], decision)
+        outcome = state["outcomes"]["s4"]
+        assert outcome.attempt == 1 and outcome.failures == 0 and outcome.error is None
+        assert outcome.review.verdict == "accept"
+        assert outcome.delivery_report_hash == sha256(before).hexdigest()
+        assert outcome.delivery_report_hash == state["outcomes"]["s3"].report_hash
+        (receipt,) = outcome.deliveries
+        assert receipt.arguments == effective
+        authorization = receipt.authorization(key, "s4")
+        assert authorization.approval_id == approval["id"] and authorization.occurrence == "1:1"
+        assert approved_call(runner.approvals, authorization, SendEmailInput) == approval["id"]
+        if decision == "modify":
+            original = replace(authorization, arguments_hash=arguments_hash(proposal))
+            assert approved_call(runner.approvals, original, SendEmailInput) is None
+        (artifact,) = outbox.glob("*.json")
+        assert artifact.name == sha256(approval["id"].encode()).hexdigest() + ".json"
+        assert json.loads(artifact.read_bytes()) == effective.model_dump()
+
+        deliveries = [row for row in rows if row.type == "tool_call" and row.name == "send_email"]
+        assert [row.status for row in deliveries] == ["escalated", "ok"]
+        assert deliveries[-1].output == receipt.receipt.model_dump()
+        assert deliveries[-1].meta["approval_id"] == approval["id"]
+        assert not {"report_write_missing", "specialist_retry"} & {row.name for row in rows}
+        billable = [row for row in rows if row.type == "llm_call" and row.meta.get("billable")]
+        assert len(fake.requests) == len(billable) == 11
+        assert task["totals"]["tokens_in"] == sum(row.tokens_in for row in billable) == 110
+        assert task["totals"]["tokens_out"] == sum(row.tokens_out for row in billable) == 33
+        assert task["totals"]["cost_usd"] == pytest.approx(sum(row.cost_usd for row in billable))
+        assert task["totals"]["cost_usd"] == pytest.approx(0.0001155)
 
 
 @pytest.mark.parametrize("decision", ["approve", "modify", "reject"])
@@ -494,8 +636,9 @@ def test_delivery_scope_cannot_waive_report_or_authorization(tmp_path, scope):
             accepted(),
             *([] if claim else [tool("send_email", **EMAIL)]),
             finish("Asserted delivery without proof.", email_only=True),
+            *([] if claim else [tool("send_email", **{**EMAIL, "body": "Retry body"})]),
         ],
-        max_subtask_retries=0,
+        max_subtask_retries=0 if claim else 1,
     )
     with TestClient(app) as client:
         key = submit_delivery(client)
@@ -511,9 +654,26 @@ def test_delivery_scope_cannot_waive_report_or_authorization(tmp_path, scope):
         assert failure["reasoning"] == f"Execution attempts exhausted ({code})."
         outcome = delivery_outcome(client, key)
         assert outcome.status == "failed" and outcome.review is None
+        assert outcome.attempt == outcome.failures == 1
         assert outcome.result.output == "Asserted delivery without proof."
         assert len(fake.requests) == (5 if claim else 6)
-        assert bool(list((tmp_path / "workspace" / "outbox").glob("*.json"))) != claim
+        runner = app.state.task_service
+        events = [event for event in runner.tasks.tool_events(key) if event.name == "send_email"]
+        assert [event.status for event in events] == ([] if claim else ["escalated", "ok"])
+        assert len(list((tmp_path / "workspace" / "outbox").glob("*.json"))) == (0 if claim else 1)
+        assert len(outcome.deliveries) == (0 if claim else 1)
+        assert not any(row.name == "specialist_retry" for row in runner.tasks.trace.events(key))
+        if not claim:
+            assert outcome.error == "report_write_missing"
+            assert outcome.report_hash is None and outcome.delivery_report_hash is None
+            assert (
+                "Simulated delivery succeeded. A new execution attempt needs human approval."
+            ) in (outcome.warnings)
+        client.post("/approvals/" + failure["id"], json={"decision": "reject"}).raise_for_status()
+        drain(client)
+        task = client.get("/tasks/" + key).json()
+        assert task["status"] == "failed" and task["error"] == code
+        assert (tmp_path / "workspace" / key / "report.md").read_bytes() == task["result"].encode()
 
 
 @pytest.mark.parametrize("failure", ["confirmation", "review_transport", "review_reject"])

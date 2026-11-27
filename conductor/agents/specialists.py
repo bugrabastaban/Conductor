@@ -184,6 +184,14 @@ class SpecialistLoop:
         self.settings, self.calls, self.factory = settings, calls, factory
         self.executor, self.workspace, self.check = executor, workspace, check
 
+    def has_confirmed_delivery(self, job: Job, receipts: list[DeliveryReceipt]) -> bool:
+        return any(
+            self.executor.confirms_delivery(
+                receipt.authorization(job.task_id, job.subtask.id), receipt.receipt
+            )
+            for receipt in receipts
+        )
+
     async def run(self, job: Job, meter: Meter) -> Outcome:
         sub = job.subtask
         version = RESEARCHER_PROMPT_VERSION if sub.specialist == "researcher" else "v1"
@@ -430,12 +438,7 @@ class SpecialistLoop:
                     elif (
                         job.requirements is not None
                         and job.requirements.delivery
-                        and not any(
-                            self.executor.confirms_delivery(
-                                receipt.authorization(job.task_id, sub.id), receipt.receipt
-                            )
-                            for receipt in deliveries
-                        )
+                        and not self.has_confirmed_delivery(job, deliveries)
                     ):
                         error = "delivery_unverified"
                     elif job.delivery_only and proof:
@@ -541,9 +544,9 @@ class SpecialistLoop:
             meter.usage.missing = True
         if (
             job.delivery_only
-            and deliveries
             and status == SubtaskStatus.FAILED
             and error not in ("report_unverified", "delivery_report_conflict")
+            and self.has_confirmed_delivery(job, deliveries)
         ):
             error = "delivery_confirmation_failed"
             warnings.append("Simulated delivery succeeded. Delivery confirmation failed.")

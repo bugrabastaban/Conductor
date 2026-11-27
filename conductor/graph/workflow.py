@@ -335,17 +335,23 @@ async def run_graph(
                         and outcome.error in RETRYABLE_EXECUTION_ERRORS
                         and outcome.failures <= config.max_subtask_retries
                     ):
-                        outcome.status = SubtaskStatus.PENDING
-                        outcome.revision_excerpt = state.previous_output
-                        hint = "Try a different approach using the observed errors."
-                        if outcome.error == "report_write_missing":
-                            hint += " Write the assigned report to report.md in this attempt before returning Finish."
-                        elif (
-                            state.requirements is not None
-                            and outcome.error == "delivery_unverified"
-                        ):
-                            hint += " The assigned delivery requires a successful authorized tool receipt."
-                        outcome.feedback = (hint + " " + (state.feedback or "")[:1800]).strip()
+                        # Preserve the failure without starting another delivery attempt.
+                        if loop.has_confirmed_delivery(state, outcome.deliveries):
+                            outcome.warnings.append(
+                                "Simulated delivery succeeded. A new execution attempt needs human approval."
+                            )
+                        else:
+                            outcome.status = SubtaskStatus.PENDING
+                            outcome.revision_excerpt = state.previous_output
+                            hint = "Try a different approach using the observed errors."
+                            if outcome.error == "report_write_missing":
+                                hint += " Write the assigned report to report.md in this attempt before returning Finish."
+                            elif (
+                                state.requirements is not None
+                                and outcome.error == "delivery_unverified"
+                            ):
+                                hint += " The assigned delivery requires a successful authorized tool receipt."
+                            outcome.feedback = (hint + " " + (state.feedback or "")[:1800]).strip()
                 else:
                     outcome = await review(state, new_meter(key))
                 loop.check()

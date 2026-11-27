@@ -33,7 +33,7 @@ def delivery_recipient(
         re.IGNORECASE,
     )
     qualifier = "(?:" + words + "+)?" if qualified else ""
-    completion = r"(?:sent|prepared|delivered)"
+    completion = r"(?:sent|prepared|delivered)(?: successfully)?"
     submitted = r"confirmation that the " + words + r"+email has been submitted for sending"
     confirmation = re.fullmatch(
         r"(?:email delivery confirmation|confirmation of (?:simulated )?email delivery|"

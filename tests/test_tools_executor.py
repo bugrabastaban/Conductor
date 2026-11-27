@@ -2,6 +2,7 @@ import asyncio
 import json
 from dataclasses import replace
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -29,6 +30,7 @@ from conductor.tools.schemas import (
     CalculatorOutput,
     SearchOutput,
     SendEmailInput,
+    SendEmailOutput,
     ToolError,
 )
 from conductor.tools.workspace import Workspace
@@ -372,13 +374,16 @@ def test_approval_gate_checks_exact_trusted_record(tmp_path):
             assert gated.value.key.arguments_hash == arguments_hash(SendEmailInput(**arguments))
             assert not (workspace / "outbox").exists()
         source.records = [valid]
-        result = await executor.invoke(
-            authorized, "send_email", dict(reversed(list(arguments.items())))
-        )
-        assert result.simulated
         receipt_key = ApprovalKey(
             "task", "s3", "send_email", arguments_hash(SendEmailInput(**arguments)), "1:1", valid.id
         )
+        artifact_id = sha256(valid.id.encode()).hexdigest()
+        predicted = SendEmailOutput(id=artifact_id, path=f"outbox/{artifact_id}.json")
+        assert not executor.confirms_delivery(receipt_key, predicted)
+        result = await executor.invoke(
+            authorized, "send_email", dict(reversed(list(arguments.items())))
+        )
+        assert result == predicted
         assert executor.confirms_delivery(receipt_key, result)
         for mismatch in (
             replace(receipt_key, task_id="other"),
@@ -386,10 +391,14 @@ def test_approval_gate_checks_exact_trusted_record(tmp_path):
             replace(receipt_key, occurrence="1:2"),
             replace(receipt_key, arguments_hash="forged"),
             replace(receipt_key, approval_id="other"),
+            replace(receipt_key, tool="write_file"),
         ):
             assert not executor.confirms_delivery(mismatch, result)
         assert not executor.confirms_delivery(
             receipt_key, result.model_copy(update={"path": "outbox/other.json"})
+        )
+        assert not executor.confirms_delivery(
+            receipt_key, result.model_copy(update={"id": "other"})
         )
         assert json.loads((workspace / result.path).read_text(encoding="utf-8")) == arguments
         assert len(list((workspace / "outbox").glob("*.json"))) == 1
