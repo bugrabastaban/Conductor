@@ -1,6 +1,35 @@
 # T08 long-term memory verification
 
-T08 offline verification is complete. Live owner acceptance and M1 sign-off are pending.
+**T08 is technically accepted and closed with an explicit owner-approved behavioral exception.** The backend scope of M1 is complete under that exception. The original manual criterion requiring the second task to visibly apply a retrieved lesson did not pass, so this is a qualified M1 closure.
+
+## Final owner verification
+
+Read-only verification of the two 2026-11-27 runs used PostgreSQL task and trace records, LangGraph checkpoints, immutable read-only SQLite access to the Chroma store, the existing task API, and the published Markdown files. Both tasks used the isolated user `t08-v4-owner-1bbcabb3bdbe48f1857944c943f1905b`.
+
+| Evidence | First task | Second task |
+|---|---|---|
+| Task ID | `871f91de-6541-4309-84e7-b6d4460c7e6d` | `6f0ee2a2-cedc-4e1a-94d6-4fc346450586` |
+| Completion and review | Completed, all three subtasks done on attempt 1, no warnings or error. All three Reviewer v4 verdicts accepted at 1.0. | Completed, all three subtasks done on attempt 1, no warnings or error. All three Reviewer v4 verdicts accepted at 1.0. |
+| Retrieval and planner | Trace 5 returned zero items. The Supervisor v2 request at trace 8 had no Past experience block. | Trace 5 returned both first-task memories. The Supervisor v2 request at trace 8 contained their exact kind and text inside the untrusted Past experience block. |
+| Extraction and persistence | The v1 extraction call at trace 63 returned two items. The write event at trace 64 and Chroma contained the same two IDs. | The v1 extraction call at trace 61 returned two items. The write event at trace 62 and Chroma contained the same two IDs. |
+| Billable tokens and cost | 12 calls, 12,557 input and 2,208 output tokens, USD 0.0092871. Extraction included 732 input and 80 output tokens, USD 0.0004196. | 11 calls, 9,806 input and 1,756 output tokens, USD 0.0073318. Extraction included 418 input and 109 output tokens, USD 0.0003979. |
+| Published report SHA-256 | `f0294379bccb427743bfb137851ae7eaf3a90bc928c1d416e980f5ed401718fb` | `ca0664a360a81a8a2d3b1e91a4f11adfa7e9e2c8176635c14ec8f2bfe61978fb` |
+
+The two first-task memory IDs were `0c69197425ab4faadf498f494ef5325bf42da4af1e335b646c86aca93b3dd3f1` and `ab557527f805f52caba5a7bb1166a5b95cab85c73dd19171bcccae483ad2742c`. Both matched the retrieval trace and the second checkpoint. The second task wrote `8447728a7f6abffa5fdbbab32b73560090fbd47f5618f213f6207e78462a34e3` and `ef5dc392cd0e61890acba35b68f57628a548b7bde5ee60fb4dcbcecb1a64ce16`. All four Chroma records matched their extraction text, task IDs, and exact user ID. The live pair verifies same-user provenance and retrieval. The offline suite covers exclusion of other users.
+
+Both report files matched the checkpoint result, stored result, and HTTP 200 task API response. The report digests matched their checkpointed write receipts. Task usage reconciled to the billable trace rows and configured model prices, including both extractions. Neither task had an approval record, a `send_email` invocation, or a delivery receipt.
+
+### Behavioral findings for T12
+
+- **Calculator grounding and mathematical consistency.** In the first run the Analyst called the calculator for `76 / 3.20 = 23.75` (trace 31) and `28 / 3.20 = 8.75` (trace 33). Both are correct pairwise comparisons with single fares. The report also used USD 2.80 per pass ride and `76 / 2.80 ≈ 27.14` without corresponding calculator observations. A 10-ride pass is sold in blocks, so an amortized price per ride cannot identify the cheapest combination. For 24 rides within the passes' validity period, two 10-ride passes plus four singles cost `2 × 28 + 4 × 3.20 = USD 68.80`, below the USD 76 unlimited pass the report recommended from 24 rides. The report also gave a separate threshold of 28 rides. Reviewer v4 accepted both Analyst and Writer outputs at 1.0, passing grounding and consistency despite these gaps.
+- **Extraction fidelity.** The first summary accurately describes the request. Its approach memory credits the tools with deriving clear cost-effective thresholds and omits the unsupported calculations and flawed recommendation. The second summary accurately describes the fare comparison. Its approach memory describes calculating exact costs for all options, although the calculator derived only the single-fare total and the two pass prices came from source evidence. Neither second-task item claims that break-even work occurred.
+- **Supervisor memory adoption.** The second plan's Analyst description and expected output covered the cost comparison for eight rides. Neither that subtask nor the Writer assignment adopted the retrieved break-even method. The Analyst called the calculator for `8 * 3.20 = 25.60` (trace 31), and the final report correctly recommended single tickets at USD 25.60 over the USD 28 and USD 76 passes. The report omitted break-even analysis. Reviewer v4 accepted the narrower assigned work. The second run therefore did not demonstrate the required behavioral reuse.
+
+This pair supplies examples for T12 evaluation of adoption, extraction fidelity, grounding, consistency, and Reviewer effectiveness. The two runs do not establish whether memory improves task quality. That requires a controlled comparison.
+
+### Closure checks
+
+`make lint` passed Ruff, formatting on 126 files, and mypy on 62 source files. `make test` passed all 382 offline tests in 106.29 seconds with Gemini, Groq, and Tavily credentials cleared and an isolated pytest temporary directory. Historical records and artifacts were inspected through read-only operations.
 
 ## Owner acceptance in Windows PowerShell 5.1
 
@@ -66,7 +95,7 @@ Record both task IDs, the retrieved memory IDs, the matching planner text and pl
 
 - The first acceptance report (task 05492b53-45fc-4fa4-af1e-c971b9215253) showed both break-even values. Its calculator trace verified only USD 28 divided by USD 3.20. The approach memory slightly overstated the calculator's role in determining both points.
 - The second acceptance task (b15e576c-b934-40db-ab3f-a6a854c42c06) retrieved both lessons and included break-even analysis in the Analyst's expected output. The Analyst compared fares only, and Reviewer v3 accepted the incomplete result. The report correctly recommended single fares for eight rides and omitted break-even analysis. The subsequent extraction recorded the fare comparison without claiming the analysis occurred.
-- Offline FakeLLM tests cover revision and first-pass acceptance with Reviewer v4 instructions in the actual request. The scripted verdicts verify graph routing and publication. Live model judgment still needs the owner run.
+- Offline FakeLLM tests cover revision and first-pass acceptance with Reviewer v4 instructions in the actual request. The scripted verdicts verify graph routing and publication. The latest live observations are recorded in the final verification above.
 
 ## Behavior and configuration
 
