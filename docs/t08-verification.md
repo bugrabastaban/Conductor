@@ -4,47 +4,69 @@ T08 offline verification is complete. Live owner acceptance and M1 sign-off are 
 
 ## Owner acceptance in Windows PowerShell 5.1
 
-Run from the repository root. This procedure creates two new tasks under one disposable user ID. It uses fixture tools, the configured live LLM, and local MiniLM. Both goals are report-only. Stop if either task asks for approval or fails.
+Run from the repository root against the backend with Reviewer v4. Use fixture tools, the configured live LLM, local MiniLM, and a fresh isolated user. Both tasks are report-only.
 
-1. In the backend terminal, start the updated backend with a fresh cache and memory directory. The local MiniLM weights must be available in Chroma's model cache. If missing, Chroma downloads the model on its first embedding call.
+### Start an isolated run
+
+In the backend terminal, start the updated backend with fresh cache and memory directories. Chroma uses its local MiniLM model cache and downloads the weights on the first embedding call if they are missing.
 
 ```powershell
 $env:TOOLS_MODE='fixture'; $env:EVAL_MODE='live'; $env:CACHE_DIR=Join-Path $PWD ('.cache/t08-live-' + [guid]::NewGuid().ToString('N')); $env:MEMORY_DIR=Join-Path $env:CACHE_DIR 'memory'; Remove-Item Env:FAULT_INJECTION -ErrorAction SilentlyContinue; make run-backend
 ```
 
-2. In a second terminal, define one test user and the commands that submit a task and flatten its recorded trace tree.
+In a second terminal, define one user for both tasks and load the following helpers. The list helper handles direct JSON arrays and responses wrapped in a value property.
 
 ```powershell
-$base='http://127.0.0.1:8000'; $memoryUser='t08-owner-' + [guid]::NewGuid().ToString('N'); function Start-T08Task($goal) { (Invoke-RestMethod -Method Post -Uri "$base/tasks" -ContentType 'application/json' -Body (@{goal=$goal;user_id=$memoryUser;use_memory=$true} | ConvertTo-Json -Compress)).id }; function Get-T08Trace($id) { $queue=New-Object System.Collections.Queue; foreach($root in (Invoke-RestMethod "$base/tasks/$id/trace").roots){$queue.Enqueue($root)}; while($queue.Count){$node=$queue.Dequeue(); $node; foreach($child in $node.children){$queue.Enqueue($child)}} }
+$base='http://127.0.0.1:8000'; $memoryUser='t08-owner-' + [guid]::NewGuid().ToString('N'); function Start-T08Task($goal) { (Invoke-RestMethod -Method Post -Uri "$base/tasks" -ContentType 'application/json' -Body (@{goal=$goal;user_id=$memoryUser;use_memory=$true} | ConvertTo-Json -Compress) -ErrorAction Stop).id }; function Get-T08List($path) { $body=Invoke-RestMethod "$base$path" -ErrorAction Stop; if ($null -ne $body -and $body -isnot [array] -and $body.PSObject.Properties['value']) { $body=$body.value }; foreach ($entry in @($body)) { if ($null -ne $entry) { $entry } } }; function Get-T08Trace($id) { $queue=New-Object System.Collections.Queue; foreach($root in (Invoke-RestMethod "$base/tasks/$id/trace" -ErrorAction Stop).roots){$queue.Enqueue($root)}; while($queue.Count){$node=$queue.Dequeue(); $node; foreach($child in $node.children){$queue.Enqueue($child)}} }
 ```
 
-3. Submit the first task and watch its event stream. The `task_finished` event can precede the extraction call and `memory_written`. Wait for the stream to close before checking the results.
+Define the completion, accounting, publication, and delivery checks used for both tasks.
 
 ```powershell
-$first=Start-T08Task 'Use the fictional Silver Rail rail pass fares to write a commuter recommendation. For my recurring rail pass reports, calculate and show the break-even ride count before recommending an option. Write the report and do not send it.'; curl.exe --silent --show-error --fail -N --max-time 660 "$base/tasks/$first/events"
+function Assert-T08Run($task, $rows) { if ($task.status -cne 'completed' -or $null -ne $task.error -or @($task.subtasks | Where-Object status -ne 'done').Count) { throw 'Task or subtask did not complete' }; $report=Join-Path $PWD "workspace/$($task.id)/report.md"; if ([string]::IsNullOrWhiteSpace($task.result) -or [IO.File]::ReadAllText($report) -cne $task.result) { throw 'Published report differs from task result' }; $approvals=@(Get-T08List "/approvals?task_id=$($task.id)"); if (@($approvals | Where-Object { $_.status -eq 'pending' -or $_.trigger -eq 'sensitive_tool' }).Count -or @($rows | Where-Object { $_.type -eq 'tool_call' -and $_.name -eq 'send_email' -and $_.status -eq 'ok' }).Count) { throw 'Unexpected approval or successful delivery' }; $reviews=@($rows | Where-Object type -eq 'review'); if (-not $reviews.Count -or @($reviews | Where-Object prompt_version -ne 'v4').Count) { throw 'Expected Reviewer v4' }; $billed=@($rows | Where-Object { $_.type -eq 'llm_call' -and $_.meta.billable -eq $true }); if (-not @($billed | Where-Object agent -eq 'memory').Count) { throw 'Missing live extraction accounting' }; $i=($billed | Measure-Object -Property tokens_in -Sum).Sum; $o=($billed | Measure-Object -Property tokens_out -Sum).Sum; $c=($billed | Measure-Object -Property cost_usd -Sum).Sum; if ($task.totals.tokens_in -ne $i -or $task.totals.tokens_out -ne $o -or [math]::Abs($task.totals.cost_usd-$c) -gt 0.000000001) { throw 'Task usage differs from billable trace rows' }; $task.totals }
 ```
+
+### First task and stored lesson
+
+Submit the first task, then let its SSE stream close. Extraction can finish after the completed status. Stop if the stream fails or a blocking approval appears.
 
 ```powershell
-$a=Invoke-RestMethod "$base/tasks/$first"; if($a.status -cne 'completed' -or $null -ne $a.error){throw 'First task did not complete'}; $before=@(Invoke-RestMethod "$base/memories?user_id=$memoryUser"); $learned=@($before | Where-Object task_id -ceq $first); if(-not $learned.Count -or $learned.Count -gt 3){throw 'Expected one to three lessons from the first task'}; $learned | Format-List id,user_id,task_id,kind,text,created_at; Get-T08Trace $first | Where-Object type -in 'memory_retrieved','memory_written' | ConvertTo-Json -Depth 20
+$first=Start-T08Task 'Use the fictional Silver Rail rail pass fares to write a commuter recommendation. For my recurring rail pass reports, calculate and show the break-even ride count before recommending an option. Write the report and do not send it.'; curl.exe --silent --show-error --fail -N --max-time 660 "$base/tasks/$first/events"; if ($LASTEXITCODE -ne 0) { throw 'First task SSE did not close successfully' }
 ```
 
-Check that the saved items include the break-even method or reporting preference. The write event should identify the same memory IDs. The first task's initial retrieval should be empty for this new user.
-
-4. Send a second, similar request as that user. The second goal leaves the break-even method unstated.
+Check the first task's result, its Chroma-backed memory list, and its trace. The persisted item IDs must match the write event. Inspect the stored lesson for the break-even method or reporting preference. Compare any break-even values claimed in the first report with the successful calculator expressions and results before using that lesson.
 
 ```powershell
-$second=Start-T08Task 'Write a short rail pass recommendation for someone expecting eight monthly rides using the fictional Silver Rail fares. Write the report and do not send it.'; curl.exe --silent --show-error --fail -N --max-time 660 "$base/tasks/$second/events"
+$a=Invoke-RestMethod "$base/tasks/$first" -ErrorAction Stop; $firstRows=@(Get-T08Trace $first); Assert-T08Run $a $firstRows; $learned=@(Get-T08List "/memories?user_id=$memoryUser" | Where-Object { $_.user_id -ceq $memoryUser -and $_.task_id -ceq $first }); $initial=@($firstRows | Where-Object type -eq 'memory_retrieved'); $saved=@($firstRows | Where-Object { $_.type -eq 'memory_written' -and $_.status -eq 'ok' }); if ($initial.Count -ne 1 -or $initial[0].status -ne 'ok' -or $initial[0].output.count -ne 0 -or $learned.Count -lt 1 -or $learned.Count -gt 3 -or $saved.Count -ne 1 -or $saved[0].output.count -ne $learned.Count) { throw 'Expected empty initial retrieval and one to three persisted lessons' }; if (Compare-Object -ReferenceObject @($learned.id) -DifferenceObject @($saved[0].output.ids)) { throw 'Persisted lesson IDs differ from the write event' }; $learned | Format-List id,user_id,task_id,kind,text,created_at; $firstRows | Where-Object { $_.type -eq 'tool_call' -and $_.name -eq 'calculator' -and $_.status -eq 'ok' } | Select-Object seq,input,output | ConvertTo-Json -Depth 10; $a.result
 ```
+
+### Second task and visible reuse
+
+Submit the original follow-up goal with the same user. Its goal leaves the break-even method unstated.
 
 ```powershell
-$b=Invoke-RestMethod "$base/tasks/$second"; if($b.status -cne 'completed' -or $null -ne $b.error){throw 'Second task did not complete'}; $rows=@(Get-T08Trace $second); $retrieval=@($rows | Where-Object {$_.type -eq 'memory_retrieved' -and $_.status -eq 'ok'}); if($retrieval.Count -ne 1 -or -not @($retrieval[0].output.items | Where-Object {$_.task_id -ceq $first -and $_.id -in $learned.id}).Count){throw 'Did not retrieve a lesson from the first task'}; $retrieval[0].output | ConvertTo-Json -Depth 20
+$second=Start-T08Task 'Write a short rail pass recommendation for someone expecting eight monthly rides using the fictional Silver Rail fares. Write the report and do not send it.'; curl.exe --silent --show-error --fail -N --max-time 660 "$base/tasks/$second/events"; if ($LASTEXITCODE -ne 0) { throw 'Second task SSE did not close successfully' }
 ```
+
+Check that the second task retrieved at least one of the first task's stored lessons. Read the actual recorded Supervisor input, including any bounded preview, and match its untrusted Past experience text to the retrieved lesson. Inspect both description and expected_output in the plan and identify the subtask that explicitly adopts the method.
 
 ```powershell
-$planning=@($rows | Where-Object {$_.type -eq 'llm_call' -and $_.agent -eq 'supervisor'}); $actualPrompt=$planning.input | ConvertTo-Json -Depth 20; if($actualPrompt -notmatch 'planner_user_message' -or $actualPrompt -notmatch 'Past experience'){throw 'Actual planning request did not show Past experience'}; $actualPrompt; $b.plan.subtasks | Format-List id,specialist,description,inputs,expected_output; $b.result
+$b=Invoke-RestMethod "$base/tasks/$second" -ErrorAction Stop; $rows=@(Get-T08Trace $second); Assert-T08Run $b $rows; $retrieval=@($rows | Where-Object { $_.type -eq 'memory_retrieved' -and $_.status -eq 'ok' }); if ($retrieval.Count -ne 1 -or -not @($retrieval[0].output.items | Where-Object { $_.task_id -ceq $first -and $_.id -cin $learned.id }).Count) { throw 'Did not retrieve a persisted lesson from the first task' }; $actualPrompt=($rows | Where-Object { $_.type -eq 'llm_call' -and $_.agent -eq 'supervisor' } | Sort-Object seq | Select-Object -ExpandProperty input) | ConvertTo-Json -Depth 20; if ($actualPrompt -notmatch 'planner_user_message' -or $actualPrompt -notmatch 'Past experience') { throw 'Recorded planning request lacks Past experience' }; $retrieval[0].output | ConvertTo-Json -Depth 20; $actualPrompt; $b.plan.subtasks | Format-List id,specialist,description,expected_output,depends_on
 ```
 
-Compare the recorded planning message with the retrieved lesson. Check that the second plan and its result visibly apply it, for example by calculating the break-even ride count before recommending a fare, even though the second goal omits that method. Retrieval and prompt inclusion alone are insufficient evidence of plan reuse. Record both task IDs, the matching memory IDs, and the relevant second-plan step.
+Inspect the successful calculator calls and reviews together with the published report. Match calculator expressions and results to the analysis accepted for the relevant subtask and attempt. For the supplied fares, eight single rides cost USD 25.60. Dividing USD 28 and USD 76 by USD 3.20 gives pairwise break-even values of 8.75 and 23.75 rides, so those passes first beat single fares at 9 and 24 whole rides respectively. Equivalent traced arithmetic is valid. Confirm that the second report actually shows the planned break-even analysis and recommends single tickets for eight rides. An initial complete answer can pass on its first review. If the run revises an incomplete answer, check that a corrected analysis was accepted before the Writer used it.
+
+```powershell
+$rows | Where-Object { ($_.type -eq 'tool_call' -and $_.name -eq 'calculator' -and $_.status -eq 'ok') -or $_.type -eq 'review' } | Sort-Object seq | Select-Object seq,type,name,prompt_version,meta,input,output | ConvertTo-Json -Depth 20; $b.result
+```
+
+Record both task IDs, the retrieved memory IDs, the matching planner text and plan step, the calculator evidence, and the relevant report passage. All checks are required for acceptance.
+
+## Historical findings for T12
+
+- The first acceptance report (task 05492b53-45fc-4fa4-af1e-c971b9215253) showed both break-even values. Its calculator trace verified only USD 28 divided by USD 3.20. The approach memory slightly overstated the calculator's role in determining both points.
+- The second acceptance task (b15e576c-b934-40db-ab3f-a6a854c42c06) retrieved both lessons and included break-even analysis in the Analyst's expected output. The Analyst compared fares only, and Reviewer v3 accepted the incomplete result. The report correctly recommended single fares for eight rides and omitted break-even analysis. The subsequent extraction recorded the fare comparison without claiming the analysis occurred.
+- Offline FakeLLM tests cover revision and first-pass acceptance with Reviewer v4 instructions in the actual request. The scripted verdicts verify graph routing and publication. Live model judgment still needs the owner run.
 
 ## Behavior and configuration
 
