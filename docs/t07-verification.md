@@ -1,5 +1,31 @@
 # T07 trace and live events verification
 
+## Acceptance record
+
+**T07 passed owner acceptance on 2026-11-27 and is closed.** The owner observed the task's live SSE stream using `curl -N` and passed checks E.1–E.6, including the modified outbox arguments, completion evidence checker, report/API result equality, approval count, trace relationships, billing, redaction, terminal replay, and basic analytics consistency.
+
+| Evidence | Observed result |
+|---|---|
+| Task | `6892a7a7-1777-414f-8ef3-db6263f2fdfb`. Completed with all three subtasks done, an empty warning list, and `error=null`. |
+| Plan and review | Confidence 0.95. Combined Writer `s3`, attempt 1, delivery occurrence `1:2`. Writer review 1.0, accept. |
+| Approval and outbox | `395478c3a9c293ba729f348782c13cb7810b9432210449e087f8d7be6df70b84`. One resolved sensitive approval with decision `modify`, one successful authorized simulated delivery, and no additional approval or automatic retry. |
+| Report SHA-256 | `b9b21d8ff01f72f22ce6be8c6478a0b77ffd201d8bd5927e435d321606c077f6`. This matches the pre-approval draft receipt, retained draft, final checkpoint, and published report. The published text equals the stored result and the owner-checked API result. |
+| Usage | 13 billable LLM calls, 18,632 input and 2,319 output tokens (20,951 total), USD 0.0113871 notional cost, and approximately 29,203 ms active duration. |
+| Trace and SSE | 74 nodes in one trace tree with continuous sequences and valid parent relationships. The task journal includes 84 frames. The owner reconnected after `e:259` and received no further events, with curl exit 0. |
+| Analytics snapshot | 15 tasks: 6 completed, 3 failed, and 6 awaiting approval. Nine terminal tasks yielded a success rate of 6/9 (66.7%). |
+
+Independent verification used read-only PostgreSQL sessions and artifact reads. Paused checkpoint step 14 bound the draft receipt to the exact proposal. In the persisted trace the successful draft write (sequence 45) preceded the gate (47) and delivery (59). The final checkpoint and approval authorized the exact effective arguments in the single approval-derived outbox artifact. The closure check reconciled task totals against the billable LLM trace rows and found no raw email address, full modified body, or configured provider key in the trace or SSE payloads. Reading SSE from the stored journal returned 22 frames strictly after `e:236` and zero after `e:259`. Global SSE returned the pending and resolved approval summaries and the completed status. The analytics counts independently matched the owner's snapshot.
+
+The closure passed `make lint` and all 362 offline tests with provider credentials cleared (81.11 seconds). Existing deterministic tests cover branch-local trace parents, replay and cursor ordering, global summaries, cost and token estimates, masking and truncation, and seeded analytics. Together with the owner-observed live stream, these checks satisfy the T07 acceptance requirements. [T07 in TASKS.md](TASKS.md#t07-trace-cost-and-live-events)
+
+### Limitations
+
+- The live model wrote the report before proposing delivery. The offline regressions cover refusal and recovery when the proposal comes first.
+- The published report omits explicit source URLs. The Writer's Finish description claims more detail than appears in the approved modified email summary. The receipt establishes delivery of the exact authorized summary.
+- `e:237` is absent from the global journal. The stored approval-wait node starts once at `e:228` and finishes after resumption at `e:238` using that same parent. This matches the regression where the recorder reserves a cursor before deduplicating a repeated node-start write. The discarded operation has no journal row, so its exact identity cannot be established from stored data. Trace sequences remain continuous.
+- Analytics includes historical failures and pending approvals. The 6/9 rate describes that cohort and cannot establish current-version reliability.
+- Draft verification and the exclusive outbox rename operate on separate filesystem objects. An external process with workspace write access can still change the draft between the final verification and publication.
+
 ## Owner acceptance
 
 Run from the repository root in Windows PowerShell. These steps use fixture tools and the configured live provider, so cache misses use the provider's free-tier quota. Use a new task for this check.
