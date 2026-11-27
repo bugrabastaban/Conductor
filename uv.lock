@@ -711,6 +711,7 @@ name = "conductor"
 version = "0.0.0"
 source = { virtual = "." }
 dependencies = [
+    { name = "chromadb" },
     { name = "fastapi" },
     { name = "google-genai" },
     { name = "httpx" },
@@ -729,12 +730,10 @@ dev = [
     { name = "pytest" },
     { name = "ruff" },
 ]
-spikes = [
-    { name = "chromadb" },
-]
 
 [package.metadata]
 requires-dist = [
+    { name = "chromadb", specifier = "==1.5.9" },
     { name = "fastapi", specifier = "==0.165.0" },
     { name = "google-genai", specifier = "==3.6.1" },
     { name = "httpx", specifier = "==0.28.1" },
@@ -753,7 +752,7 @@ dev = [
     { name = "pytest", specifier = "==9.2.0" },
     { name = "ruff", specifier = "==0.17.6" },
 ]
-spikes = [{ name = "chromadb", specifier = "==1.5.9" }]
+spikes = []
 
 [[package]]
 name = "cryptography"

@@ -3,6 +3,7 @@ name = "conductor"
 version = "0.0.0"
 requires-python = ">=3.11"
 dependencies = [
+    "chromadb==1.5.9",
     "fastapi==0.165.0",
     "google-genai==3.6.1",
     "httpx==0.28.1",
@@ -21,9 +22,7 @@ dev = [
     "pytest==9.2.0",
     "ruff==0.17.6",
 ]
-spikes = [
-    "chromadb==1.5.9",
-]
+spikes = []
 
 [tool.ruff]
 target-version = "py311"

@@ -32,6 +32,7 @@ services:
         condition: service_healthy
     volumes:
       - ./workspace:/app/workspace
+      - memory-data:/app/.cache/memory
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
       interval: 2s
@@ -40,3 +41,4 @@ services:
 
 volumes:
   postgres-data:
+  memory-data:

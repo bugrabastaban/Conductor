@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-3.5-flash-lite"
     groq_model: str = "openai/gpt-oss-120b"
     embedding_model: str = "all-MiniLM-L6-v2"
+    memory_dir: Path = Path(".cache/memory")
     gemini_rpm: int = Field(default=15, gt=0)
     gemini_daily_call_budget: int = Field(default=500, gt=0)
     groq_rpm: int = Field(default=30, gt=0)
@@ -56,6 +57,7 @@ class Settings(BaseSettings):
     task_timeout_s: int = Field(default=defaults.TASK_TIMEOUT_S, gt=0)
     soft_budget_usd: float = Field(default=defaults.SOFT_BUDGET_USD, ge=0)
     memory_top_k: int = Field(default=defaults.MEMORY_TOP_K, gt=0)
+    memory_min_relevance: float = Field(default=defaults.MEMORY_MIN_RELEVANCE, ge=-1, le=1)
 
     @property
     def database_url(self) -> URL:
