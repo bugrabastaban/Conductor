@@ -42,47 +42,45 @@ $traceText=(curl.exe --silent --show-error --fail "$base/tasks/$taskId/trace") -
 Invoke-RestMethod "$base/analytics/summary" | ConvertTo-Json -Depth 10
 ```
 
-If the task pauses, use the T06 guide's helpers on this existing `$taskId`. Inspect the exact proposed payload and confirm its approval-derived outbox path is absent before making an explicit decision. Keep the T06 scope, report, and artifact checks. A read of the trace or either stream leaves the approval pending. [T06 approval procedure](t06-verification.md#manual-procedure)
-
 ### Owner modify and reconnect check
 
-Use the new task created above and load the T06 PowerShell helpers. Leave the earlier T07 task and its pending approval untouched. Record the last received SSE ID before resolving this task's approval.
+Use the new task created above. Load the T06 PowerShell helpers into the same terminal. This reads their definitions from the guide. [T06 approval procedure](t06-verification.md#manual-procedure)
 
 ```powershell
-$approval = Find-EmailApproval $taskId
-$file = Get-OutboxPath $approval.id
-if (Test-Path -LiteralPath $file) { throw 'Premature outbox artifact' }
-$reportPath = (Resolve-Path "workspace/$taskId/report.md").Path
-$digest = (Get-FileHash -LiteralPath $reportPath -Algorithm SHA256).Hash
-$proposed = $approval.proposed_action.arguments
-$replacement = Read-Host 'Replacement body for this simulated email'
-if (-not $replacement.Trim() -or $replacement -ceq $proposed.body) { throw 'Enter a different nonempty body' }
-$effective = @{to=$proposed.to; subject=$proposed.subject; body=$replacement}
+$helpers = @([regex]::Matches((Get-Content -Raw -Encoding UTF8 docs/t06-verification.md), '(?ms)^\x60{3}powershell\r?\n(.*?)^\x60{3}\r?$') | Where-Object { $_.Groups[1].Value -match '(?m)^function Find-EmailApproval\(' }); if ($helpers.Count -ne 1) { throw 'Could not identify the T06 helper block' }; . ([ScriptBlock]::Create($helpers[0].Groups[1].Value))
 ```
 
-Review the effective arguments locally, then submit the replacement and check the task, exact outbox content, and unchanged report.
+Inspect the exact proposal and the published report. The helper waits for this task's approval and verifies delivery scope. Leave the earlier T07 task and its approvals untouched.
 
 ```powershell
-$resolved = Post-Json "/approvals/$($approval.id)" @{decision='modify'; payload=$effective}
-if ($resolved.status -cne 'resolved' -or $resolved.decision -cne 'modify') { throw 'Decision not recorded' }
-$task = Wait-Task $taskId $approval.id
-if ($task.status -cne 'completed' -or $null -ne $task.error -or @($task.subtasks | Where-Object status -ne 'done').Count) { throw 'Expected successful completion of every subtask' }
-$rows = @(Get-Json "/approvals?task_id=$taskId" | Where-Object trigger -eq 'sensitive_tool')
-if ($rows.Count -ne 1 -or $rows[0].id -cne $approval.id) { throw 'Unexpected delivery approval count' }
-$outbox = Get-Content -Raw -Encoding UTF8 -LiteralPath $file | ConvertFrom-Json
-foreach ($field in 'to','subject','body') {
-    if ($outbox.$field -cne $effective[$field]) { throw "Simulated delivery differs at $field" }
-}
-$report = [IO.File]::ReadAllText($reportPath)
-if ($report -cne $task.result -or (Get-FileHash -LiteralPath $reportPath -Algorithm SHA256).Hash -cne $digest) { throw 'Published report mismatch' }
-$task | Select-Object id,status,error,totals
+$approval = Find-EmailApproval $taskId; $file = Get-OutboxPath $approval.id; if (Test-Path -LiteralPath $file) { throw 'Premature outbox artifact' }; $reportPath = (Resolve-Path "workspace/$taskId/report.md" -ErrorAction Stop).Path; $digest = (Get-FileHash -LiteralPath $reportPath -Algorithm SHA256 -ErrorAction Stop).Hash
 ```
 
-Set `$last` to the last ID from the task stream before reconnecting. Watch the suffix and verify that the cursor event itself does not repeat. For a task still awaiting approval, a quiet suffix is expected until the owner acts.
+Record the last ID you received from this task's stream before resolving the approval. You can reconnect before the decision to catch up. A task awaiting approval keeps its stream open during idle periods.
 
 ```powershell
-$last=Read-Host 'Last SSE id from this task stream'
+$last = Read-Host 'Last SSE id from this task stream'; if ($last -cnotmatch '^(e:[0-9]+|h:[0-9]+:[01])$') { throw 'Enter only the SSE ID, such as e:57' }
 ```
+
+Enter a replacement body and review the effective arguments locally.
+
+```powershell
+$proposed = $approval.proposed_action.arguments; $replacement = Read-Host 'Replacement body for this simulated email'; if (-not $replacement.Trim() -or $replacement -ceq $proposed.body) { throw 'Enter a different nonempty body' }; $effective = @{to=$proposed.to; subject=$proposed.subject; body=$replacement}; $effective | Format-List
+```
+
+Submit the replacement once and verify task completion and the delivery approval count.
+
+```powershell
+$resolved = Post-Json "/approvals/$($approval.id)" @{decision='modify'; payload=$effective}; if ($resolved.status -cne 'resolved' -or $resolved.decision -cne 'modify') { throw 'Decision not recorded' }; $task = Wait-Task $taskId $approval.id; if ($task.status -cne 'completed' -or $null -ne $task.error -or @($task.subtasks | Where-Object status -ne 'done').Count) { throw 'Expected successful completion of every subtask' }; $rows = @(Get-Json "/approvals?task_id=$taskId" | Where-Object trigger -eq 'sensitive_tool'); if ($rows.Count -ne 1 -or $rows[0].id -cne $approval.id) { throw 'Unexpected delivery approval count' }; $task | Select-Object id,status,error,totals
+```
+
+Compare the exact outbox content and verify that the published report is unchanged and matches the API result.
+
+```powershell
+$outbox = Get-Content -Raw -Encoding UTF8 -LiteralPath $file -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop; foreach ($field in 'to','subject','body') { if ($outbox.$field -cne $effective[$field]) { throw "Simulated delivery differs at $field" } }; $report = [IO.File]::ReadAllText($reportPath); if ($report -cne $task.result -or (Get-FileHash -LiteralPath $reportPath -Algorithm SHA256 -ErrorAction Stop).Hash -cne $digest) { throw 'Published report mismatch' }
+```
+
+Reconnect with the recorded ID and verify that the cursor event itself does not repeat.
 
 ```powershell
 curl.exe --silent --show-error --fail -N --max-time 20 -H "Last-Event-ID: $last" "$base/tasks/$taskId/events"
