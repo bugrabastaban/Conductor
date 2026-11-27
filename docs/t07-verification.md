@@ -50,10 +50,10 @@ Use the new task created above. Load the T06 PowerShell helpers into the same te
 $helpers = @([regex]::Matches((Get-Content -Raw -Encoding UTF8 docs/t06-verification.md), '(?ms)^\x60{3}powershell\r?\n(.*?)^\x60{3}\r?$') | Where-Object { $_.Groups[1].Value -match '(?m)^function Find-EmailApproval\(' }); if ($helpers.Count -ne 1) { throw 'Could not identify the T06 helper block' }; . ([ScriptBlock]::Create($helpers[0].Groups[1].Value))
 ```
 
-Inspect the exact proposal and the published report. The helper waits for this task's approval and verifies delivery scope. Leave the earlier T07 task and its approvals untouched.
+Wait for the new task's first blocking approval. A separate delivery Writer needs its upstream Writer's accepted, published report. A combined Writer needs its own verified private draft at this attempt. The read-only PostgreSQL helper checks the checkpoint, exact pending proposal and occurrence, draft or publication digest, and absence of a delivery artifact. It prints the plan shape, report subtask, attempt, and SHA-256. Run it in the backend's environment and workspace. Review the proposed subject and body locally before modifying the delivery.
 
 ```powershell
-$approval = Find-EmailApproval $taskId; $file = Get-OutboxPath $approval.id; if (Test-Path -LiteralPath $file) { throw 'Premature outbox artifact' }; $reportPath = (Resolve-Path "workspace/$taskId/report.md" -ErrorAction Stop).Path; $digest = (Get-FileHash -LiteralPath $reportPath -Algorithm SHA256 -ErrorAction Stop).Hash
+$task = Wait-Task $taskId; $pending = @(Get-PendingApprovals $taskId); if ($task.status -cne 'awaiting_approval' -or $pending.Count -ne 1) { throw 'Expected one pending approval' }; $approval = Get-Json "/approvals/$($pending[0].id)"; if ($approval.task_id -cne $taskId -or $approval.proposed_action.tool -cne 'send_email' -or $approval.proposed_action.arguments.to -cne 'team@example.com' -or $approval.status -cne 'pending') { throw 'Unexpected proposal for the requested task and recipient' }; $env:PYTHONPATH='.'; $proofJson = & .\.venv\Scripts\python.exe -B tests/t07_check_report.py pause $taskId $approval.id; if ($LASTEXITCODE -ne 0) { throw 'Pre-approval evidence check failed' }; $proof = $proofJson | ConvertFrom-Json; $proof | Format-List; $file = Get-OutboxPath $approval.id; $reportPath = Join-Path $PWD "workspace/$taskId/report.md"; $approval.proposed_action.arguments | Format-List
 ```
 
 Record the last ID you received from this task's stream before resolving the approval. You can reconnect before the decision to catch up. A task awaiting approval keeps its stream open during idle periods.
@@ -74,10 +74,16 @@ Submit the replacement once and verify task completion and the delivery approval
 $resolved = Post-Json "/approvals/$($approval.id)" @{decision='modify'; payload=$effective}; if ($resolved.status -cne 'resolved' -or $resolved.decision -cne 'modify') { throw 'Decision not recorded' }; $task = Wait-Task $taskId $approval.id; if ($task.status -cne 'completed' -or $null -ne $task.error -or @($task.subtasks | Where-Object status -ne 'done').Count) { throw 'Expected successful completion of every subtask' }; $rows = @(Get-Json "/approvals?task_id=$taskId" | Where-Object trigger -eq 'sensitive_tool'); if ($rows.Count -ne 1 -or $rows[0].id -cne $approval.id) { throw 'Unexpected delivery approval count' }; $task | Select-Object id,status,error,totals
 ```
 
-Compare the exact outbox content and verify that the published report is unchanged and matches the API result.
+Compare every effective argument, the approved occurrence, the successful delivery count, the published report, its review receipt, and the billable LLM totals. A separate delivery must preserve its accepted upstream report. For a combined Writer, review can lead to a revised report. The simulated email receipt proves the exact authorized arguments at delivery time. A later revision has its own publication digest and does not require another delivery.
 
 ```powershell
-$outbox = Get-Content -Raw -Encoding UTF8 -LiteralPath $file -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop; foreach ($field in 'to','subject','body') { if ($outbox.$field -cne $effective[$field]) { throw "Simulated delivery differs at $field" } }; $report = [IO.File]::ReadAllText($reportPath); if ($report -cne $task.result -or (Get-FileHash -LiteralPath $reportPath -Algorithm SHA256 -ErrorAction Stop).Hash -cne $digest) { throw 'Published report mismatch' }
+$outbox = Get-Content -Raw -Encoding UTF8 -LiteralPath $file -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop; foreach ($field in 'to','subject','body') { if ($outbox.$field -cne $effective[$field]) { throw "Simulated delivery differs at $field" } }; $finalJson = & .\.venv\Scripts\python.exe -B tests/t07_check_report.py complete $taskId $approval.id; if ($LASTEXITCODE -ne 0) { throw 'Completion evidence check failed' }; $final = $finalJson | ConvertFrom-Json; if ($final.shape -cne $proof.shape -or ($proof.shape -ceq 'separate' -and $proof.sha256 -cne $final.sha256) -or [IO.File]::ReadAllText($reportPath) -cne $task.result) { throw 'Published report mismatch' }; $final | Format-List
+```
+
+Check the completed task's trace tree. Each child must point to its own parent and follow that parent in sequence. The trace must contain exactly one successful delivery for this approval.
+
+```powershell
+$tree = Get-Json "/tasks/$taskId/trace"; $roots = @($tree.roots); if ($roots.Count -ne 1 -or $null -ne $roots[0].parent_id) { throw 'Expected one task root' }; $seen = @{}; $queue = New-Object System.Collections.Queue; $queue.Enqueue($roots[0]); while ($queue.Count) { $node = $queue.Dequeue(); if ($seen.ContainsKey($node.id) -or $node.task_id -cne $taskId) { throw 'Duplicate or unrelated trace node' }; $seen[$node.id] = $node; foreach ($child in $node.children) { if ($child.parent_id -cne $node.id -or $child.seq -le $node.seq) { throw 'Broken trace relationship' }; $queue.Enqueue($child) } }; $sent = @($seen.Values | Where-Object { $_.type -ceq 'tool_call' -and $_.name -ceq 'send_email' -and $_.status -ceq 'ok' }); if ($sent.Count -ne 1 -or $sent[0].meta.approval_id -cne $approval.id) { throw 'Unexpected delivery trace' }
 ```
 
 Reconnect with the recorded ID and verify that the cursor event itself does not repeat.
@@ -86,9 +92,9 @@ Reconnect with the recorded ID and verify that the cursor event itself does not 
 curl.exe --silent --show-error --fail -N --max-time 20 -H "Last-Event-ID: $last" "$base/tasks/$taskId/events"
 ```
 
-For the completed modify run, check that the suffix includes the resolved approval followed by one successful `send_email` trace carrying that approval ID and a final `completed` status. Journal IDs can skip unused positions. The trace and stream should omit the raw recipient and replacement body.
+For the completed modify run, verify that the recorded cursor is absent and each subsequent journal ID increases. Check that the suffix includes the resolved approval followed by one successful `send_email` trace carrying that approval ID and a final `completed` status. Journal IDs can skip unused positions. The trace and stream should omit the raw recipient and replacement body.
 
-Check the global stream. It projects status and approval summaries and remains open. Record its own cursor separately for global reconnections. The global stream exposes neither trace content nor proposal arguments.
+Check the global stream. It projects status and approval summaries and remains open. Check that this task has pending and resolved approval summaries and its completed status. Record the global cursor separately for global reconnections. The global stream exposes neither trace content nor proposal arguments.
 
 ```powershell
 curl.exe --silent --show-error --fail -N --max-time 10 "$base/events"
