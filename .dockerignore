@@ -4,5 +4,8 @@
 !uv.lock
 !conductor/
 !conductor/**
+!datasets/
+!datasets/tool_fixtures/
+!datasets/tool_fixtures/**
 **/__pycache__
 **/*.py[cod]

@@ -39,6 +39,14 @@ services:
       timeout: 3s
       retries: 15
 
+  frontend:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:5173:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
 volumes:
   postgres-data:
   memory-data:
