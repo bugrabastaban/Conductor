@@ -67,9 +67,13 @@ class TaskWorkspace(Workspace):
                     raise
         return super().read(path, check_deadline)
 
+    @property
+    def outbox_workspace(self) -> Workspace:
+        return Workspace(self.root.parent)
+
     def _write_outbox(self, name: str, content: str, check_deadline: Callable[[], None]) -> str:
         self.check()
-        return Workspace(self.root.parent)._write_outbox(name, content, check_deadline)
+        return self.outbox_workspace._write_outbox(name, content, check_deadline)
 
     def candidate(self, subtask: str, number: int, expected: str, *, human: bool = False) -> str:
         data = super().read(f"drafts/{subtask}-{number}{'-human' if human else ''}.md", self.check)

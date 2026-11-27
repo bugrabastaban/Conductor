@@ -44,9 +44,13 @@ WRITER = Invocation("task", "s3", Specialist.WRITER)
 
 
 def bind_email_plan(executor):
-    executor.bind_validated_plan(
-        "task", Plan.model_validate_json(draft(sub(3, tools=["send_email"])).text)
+    delivery = dict(
+        sub(3, deps=[2]),
+        inputs=["s2", "tool:send_email"],
+        description="Email the report to team@example.com.",
+        expected_output="Email delivery confirmation.",
     )
+    executor.bind_validated_plan("task", Plan.model_validate_json(draft(sub(2), delivery).text))
 
 
 class Time:

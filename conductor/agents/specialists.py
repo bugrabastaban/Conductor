@@ -293,7 +293,17 @@ class SpecialistLoop:
                 }
             )
 
-        proof = None
+        proof: str | None = None
+
+        def draft_matches() -> bool:
+            if not proof:
+                return False
+            try:
+                self.workspace.candidate(sub.id, job.attempt, proof)
+            except ToolFailure:
+                return False
+            return True
+
         warnings: list[str] = []
         context = Invocation(
             job.task_id, sub.id, sub.specialist, attempt=job.attempt, prompt_version=version
@@ -350,9 +360,15 @@ class SpecialistLoop:
                     deliveries=deliveries,
                 )
             result = await self.executor.invoke(
-                authorized, "send_email", saved["effective"], observe=observe
+                authorized,
+                "send_email",
+                saved["effective"],
+                observe=observe,
+                draft_matches=None if job.delivery_only else draft_matches,
             )
-            if isinstance(result, ToolError):
+            if isinstance(result, ToolError) and result.error == "report_not_ready":
+                proof = None
+            elif isinstance(result, ToolError):
                 return Outcome(
                     status=SubtaskStatus.FAILED,
                     result=SpecialistResult(
@@ -365,16 +381,17 @@ class SpecialistLoop:
                     evidence=evidence,
                     deliveries=deliveries,
                 )
-            assert isinstance(result, SendEmailOutput)
-            assert authorized.approval_id and authorized.occurrence
-            deliveries.append(
-                DeliveryReceipt(
-                    approval_id=authorized.approval_id,
-                    occurrence=authorized.occurrence,
-                    arguments=SendEmailInput.model_validate(saved["effective"]),
-                    receipt=result,
+            else:
+                assert isinstance(result, SendEmailOutput)
+                assert authorized.approval_id and authorized.occurrence
+                deliveries.append(
+                    DeliveryReceipt(
+                        approval_id=authorized.approval_id,
+                        occurrence=authorized.occurrence,
+                        arguments=SendEmailInput.model_validate(saved["effective"]),
+                        receipt=result,
+                    )
                 )
-            )
             messages.append(tool_observation(result.model_dump_json()))
         try:
             for turn in range(turns, self.settings.max_tool_calls_per_subtask + 1):
@@ -499,6 +516,7 @@ class SpecialistLoop:
                         observe=observe,
                         previously_gated=gated,
                         argument_error=argument_error,
+                        draft_matches=None if job.delivery_only else draft_matches,
                     )
                     observation = result.model_dump_json()
                     if (

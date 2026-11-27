@@ -1,7 +1,5 @@
 """Wire the six built-in tools to their registry and injected resources."""
 
-import hashlib
-import json
 from pathlib import Path
 from typing import Protocol
 
@@ -12,6 +10,7 @@ from conductor.schemas import FaultInjection
 from conductor.tools.approval import ApprovalSource
 from conductor.tools.calculator import calculate
 from conductor.tools.catalog import builtin_tools
+from conductor.tools.delivery import simulated_artifact
 from conductor.tools.executor import ToolExecutor
 from conductor.tools.fetch import Fetcher
 from conductor.tools.fixtures import Fixtures
@@ -69,10 +68,9 @@ def register_builtins(
         if approval_id is None:
             raise ToolFailure("approval_required", "Email tool requires a recorded approval.")
         # A repeated execution of this approval refers to the same simulated artifact.
-        identifier = hashlib.sha256(approval_id.encode("utf-8")).hexdigest()
-        content = json.dumps(arguments.model_dump(mode="json"), ensure_ascii=False)
-        path = workspace._write_outbox(f"{identifier}.json", content, execution.check_deadline)
-        return SendEmailOutput(id=identifier, path=path)
+        receipt, content = simulated_artifact(approval_id, arguments)
+        workspace._write_outbox(f"{receipt.id}.json", content, execution.check_deadline)
+        return receipt
 
     registry.register(
         metadata["web_search"],
@@ -139,13 +137,13 @@ def make_tool_executor(
         )
         if key is not None
     ]
+    files = workspace if isinstance(workspace, Workspace) else Workspace(workspace)
     return ToolExecutor(
-        register_builtins(
-            search, pages, workspace if isinstance(workspace, Workspace) else Workspace(workspace)
-        ),
+        register_builtins(search, pages, files),
         recorder,
         clock,
         ids,
+        outbox=files.outbox_workspace,
         approvals=approvals,
         fault=fault,
         max_calls=settings.max_tool_calls_per_subtask,

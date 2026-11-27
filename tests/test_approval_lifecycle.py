@@ -634,8 +634,10 @@ def test_delivery_scope_cannot_waive_report_or_authorization(tmp_path, scope):
             write("Maintenance summary"),
             finish(),
             accepted(),
-            *([] if claim else [tool("send_email", **EMAIL)]),
-            finish("Asserted delivery without proof.", email_only=True),
+            *([] if claim else [write("Current draft"), tool("send_email", **EMAIL)]),
+            finish("Asserted delivery without proof.", email_only=True)
+            if claim
+            else blocked(reason="Remaining work incomplete."),
             *([] if claim else [tool("send_email", **{**EMAIL, "body": "Retry body"})]),
         ],
         max_subtask_retries=0 if claim else 1,
@@ -650,13 +652,15 @@ def test_delivery_scope_cannot_waive_report_or_authorization(tmp_path, scope):
             drain(client)
         (failure,) = pending(client, key)
         assert failure["trigger"] == "repeated_subtask_failure"
-        code = "delivery_unverified" if claim else "report_write_missing"
+        code = "delivery_unverified" if claim else "subtask_blocked"
         assert failure["reasoning"] == f"Execution attempts exhausted ({code})."
         outcome = delivery_outcome(client, key)
         assert outcome.status == "failed" and outcome.review is None
         assert outcome.attempt == outcome.failures == 1
-        assert outcome.result.output == "Asserted delivery without proof."
-        assert len(fake.requests) == (5 if claim else 6)
+        assert outcome.result.output == (
+            "Asserted delivery without proof." if claim else "Remaining work incomplete."
+        )
+        assert len(fake.requests) == (5 if claim else 7)
         runner = app.state.task_service
         events = [event for event in runner.tasks.tool_events(key) if event.name == "send_email"]
         assert [event.status for event in events] == ([] if claim else ["escalated", "ok"])
@@ -664,7 +668,7 @@ def test_delivery_scope_cannot_waive_report_or_authorization(tmp_path, scope):
         assert len(outcome.deliveries) == (0 if claim else 1)
         assert not any(row.name == "specialist_retry" for row in runner.tasks.trace.events(key))
         if not claim:
-            assert outcome.error == "report_write_missing"
+            assert outcome.error == "subtask_blocked"
             assert outcome.report_hash is None and outcome.delivery_report_hash is None
             assert (
                 "Simulated delivery succeeded. A new execution attempt needs human approval."
@@ -725,8 +729,10 @@ def test_post_delivery_exception_requires_human_retry_and_new_sensitive_approval
             write("Accepted upstream maintenance summary"),
             finish(),
             accepted(),
+            write("Current attempt report"),
             tool("send_email", **arguments),
             RuntimeError(exception_message),
+            write("Current attempt report"),
             tool("send_email", **arguments),
         ],
         max_subtask_retries=1,
@@ -742,10 +748,10 @@ def test_post_delivery_exception_requires_human_retry_and_new_sensitive_approval
         assert first["proposed_action"] == {
             "tool": "send_email",
             "arguments": arguments,
-            "occurrence": "1:1",
+            "occurrence": "1:2",
         }
         assert not list(outbox.glob("*.json"))
-        assert len(fake.requests) == 5
+        assert len(fake.requests) == 6
 
         client.post("/approvals/" + first["id"], json={"decision": "approve"}).raise_for_status()
         drain(client)
@@ -759,12 +765,16 @@ def test_post_delivery_exception_requires_human_retry_and_new_sensitive_approval
         ]
         outcome = delivery_outcome(client, key)
         assert outcome.status == "failed" and outcome.attempt == outcome.failures == 1
-        assert outcome.review is None and outcome.report_hash is None
-        assert outcome.result.output == "" and len(fake.requests) == 6
+        assert (
+            outcome.review is None
+            and outcome.report_hash
+            == sha256((report.parent / "drafts/s2-1.md").read_bytes()).hexdigest()
+        )
+        assert outcome.result.output == "" and len(fake.requests) == 7
 
         (receipt,) = outcome.deliveries
         authorization = receipt.authorization(key, "s2")
-        assert (authorization.approval_id, authorization.occurrence) == (first["id"], "1:1")
+        assert (authorization.approval_id, authorization.occurrence) == (first["id"], "1:2")
         assert receipt.arguments.model_dump() == arguments
         assert approved_call(runner.approvals, authorization, SendEmailInput) == first["id"]
         (artifact,) = outbox.glob("*.json")
@@ -787,13 +797,13 @@ def test_post_delivery_exception_requires_human_retry_and_new_sensitive_approval
         (second,) = pending(client, key)
         assert second["id"] not in (first["id"], failure["id"])
         assert second["trigger"] == "sensitive_tool" and second["subtask_id"] == "s2"
-        assert second["proposed_action"] == {**first["proposed_action"], "occurrence": "2:1"}
+        assert second["proposed_action"] == {**first["proposed_action"], "occurrence": "2:2"}
         for approval_id in (first["id"], failure["id"], second["id"]):
-            key_for_second = replace(authorization, occurrence="2:1", approval_id=approval_id)
+            key_for_second = replace(authorization, occurrence="2:2", approval_id=approval_id)
             assert approved_call(runner.approvals, key_for_second, SendEmailInput) is None
         deliveries = [row for row in runner.tasks.tool_events(key) if row.name == "send_email"]
         assert [row.status for row in deliveries] == ["escalated", "ok", "escalated"]
-        assert len(fake.requests) == 7
+        assert len(fake.requests) == 9
         assert list(outbox.glob("*.json")) == [artifact]
         assert report.read_bytes() == original
         assert client.get("/tasks/" + key).json()["status"] == "awaiting_approval"
@@ -808,6 +818,7 @@ def test_specialist_exception_without_verified_delivery_uses_normal_retry(tmp_pa
             finish(),
             accepted(),
             RuntimeError("Synthetic specialist failure before completion validation"),
+            write("Current attempt report"),
             tool("send_email", **{**EMAIL, "to": "ops@example.test"}),
         ],
         max_subtask_retries=1,
@@ -816,7 +827,7 @@ def test_specialist_exception_without_verified_delivery_uses_normal_retry(tmp_pa
         key = submit_delivery(client)
         (approval,) = client.get("/approvals", params={"task_id": key}).json()
         assert approval["trigger"] == "sensitive_tool" and approval["status"] == "pending"
-        assert approval["proposed_action"]["occurrence"] == "2:1"
+        assert approval["proposed_action"]["occurrence"] == "2:2"
         outcome = delivery_outcome(client, key)
         assert (outcome.attempt, outcome.failures) == (2, 1) and not outcome.deliveries
         rows = app.state.task_service.tasks.trace.events(key)
@@ -824,7 +835,7 @@ def test_specialist_exception_without_verified_delivery_uses_normal_retry(tmp_pa
         assert retry.meta["attempt"] == 1 and retry.output["next_attempt"] == 2
         deliveries = [row for row in rows if row.type == "tool_call" and row.name == "send_email"]
         assert [row.status for row in deliveries] == ["escalated"]
-        assert len(fake.requests) == 6
+        assert len(fake.requests) == 7
         assert not list((tmp_path / "workspace" / "outbox").glob("*.json"))
 
 
@@ -928,7 +939,14 @@ def test_delivery_cannot_publish_a_new_report_after_approval(tmp_path):
 def test_rejecting_ambiguous_delivery_preserves_only_a_partial_report(tmp_path):
     app, _ = app_for(
         tmp_path,
-        [delivery_plan(ambiguous=True), write(), finish(), accepted(), tool("send_email", **EMAIL)],
+        [
+            delivery_plan(ambiguous=True),
+            write(),
+            finish(),
+            accepted(),
+            write("Replacement draft"),
+            tool("send_email", **EMAIL),
+        ],
     )
     with TestClient(app) as client:
         key = submit_delivery(client)
@@ -936,6 +954,263 @@ def test_rejecting_ambiguous_delivery_preserves_only_a_partial_report(tmp_path):
         client.post("/approvals/" + approval["id"], json={"decision": "reject"}).raise_for_status()
         drain(client)
         task = client.get("/tasks/" + key).json()
-        assert task["status"] == "failed" and task["error"] == "report_unverified"
+        assert task["status"] == "failed" and task["error"] == "required_report_skipped"
+        assert task["subtasks"][-1]["status"] == "skipped"
         assert task["result"] == (tmp_path / "workspace" / key / "report.md").read_text()
         assert not list((tmp_path / "workspace" / "outbox").glob("*.json"))
+
+
+def test_combined_writer_recovers_from_email_first_and_publishes_after_modify(tmp_path):
+    goal = "Compare the three cloud plans described in the knowledge pages, compute the 12-month cost for a team of 5, write a one-page recommendation, and email it to team@example.com."
+    researcher = dict(
+        sub(1, "researcher"),
+        inputs=["goal", "tool:web_search"],
+        description="Gather information on the three cloud plans from the knowledge pages.",
+        expected_output="Detailed descriptions and pricing tiers of the three cloud plans.",
+        complexity="medium",
+    )
+    analyst = dict(
+        sub(2, "analyst", [1]),
+        inputs=["s1", "tool:calculator"],
+        description="Compute the 12-month total cost for a team of 5 users for each of the three cloud plans.",
+        expected_output="Cost comparison table and calculations for 12 months with 5 users.",
+        complexity="medium",
+    )
+    writer = dict(
+        sub(3, deps=[1, 2]),
+        inputs=["s1", "s2", "tool:write_file", "tool:send_email"],
+        description="Write a one-page recommendation report based on the plan comparison and cost analysis, and send it via email to team@example.com.",
+        expected_output="A finalized one-page recommendation document successfully emailed to team@example.com.",
+        complexity="medium",
+    )
+    app, fake = app_for(
+        tmp_path,
+        [
+            draft(researcher, analyst, writer, goal=goal, confidence=0.95),
+            tool("web_search", query="cloud plans"),
+            finish("Prices found"),
+            accepted(),
+            tool("calculator", expression="12*5*12+90"),
+            finish("810"),
+            accepted(),
+            tool("send_email", **EMAIL),
+            write("Verified recommendation"),
+            tool("send_email", **EMAIL),
+            finish(),
+            accepted(),
+        ],
+    )
+    with TestClient(app) as client:
+        key = client.post("/tasks", json={"goal": goal}).json()["id"]
+        drain(client)
+        (approval,) = pending(client, key)
+        assert approval["proposed_action"]["occurrence"] == "1:3"
+        events = app.state.task_service.tasks.tool_events(key)
+        refused, gated = [e for e in events if e.name == "send_email"]
+        assert refused.status == "error" and refused.output["error"] == "report_not_ready"
+        assert refused.output["retryable"] and not refused.meta["charged"]
+        assert refused.tokens_in == refused.tokens_out == refused.cost_usd == 0
+        assert "report_not_ready" in fake.requests[-2].messages[-1].content
+        assert (
+            EMAIL["body"] not in refused.model_dump_json()
+            and EMAIL["to"] not in refused.model_dump_json()
+        )
+        assert gated.status == "escalated"
+        root = tmp_path / "workspace"
+        draft_data = (root / key / "drafts/s3-1.md").read_bytes()
+        assert not (root / key / "report.md").exists() and not list(root.glob("outbox/*.json"))
+        effective = {**EMAIL, "body": "Owner replacement"}
+        client.post(
+            "/approvals/" + approval["id"], json={"decision": "modify", "payload": effective}
+        ).raise_for_status()
+        drain(client)
+        task = client.get("/tasks/" + key).json()
+        assert task["status"] == "completed" and not pending(client, key)
+        assert (root / key / "report.md").read_bytes() == draft_data == task["result"].encode()
+        (artifact,) = root.glob("outbox/*.json")
+        assert json.loads(artifact.read_bytes()) == effective
+        (only,) = client.get("/approvals", params={"task_id": key}).json()
+        assert only["id"] == approval["id"]
+        assert task["totals"]["tokens_in"] == 10 * len(fake.requests)
+        stream = client.get(f"/tasks/{key}/events").text
+        assert "report_not_ready" in stream and EMAIL["body"] not in stream
+
+
+@pytest.mark.parametrize("decision", ["approve", "modify"])
+@pytest.mark.parametrize("damage", ["missing", "changed"])
+def test_combined_resume_revalidates_proposal_draft(tmp_path, decision, damage):
+    saver = InMemorySaver(serde=checkpoint_serializer())
+    app, _ = app_for(
+        tmp_path, [draft(sub(1, tools=["send_email"])), write(), tool("send_email", **EMAIL)], saver
+    )
+    with TestClient(app) as client:
+        key = submit(client)
+        (approval,) = pending(client, key)
+    root = tmp_path / "workspace"
+    draft_path = root / key / "drafts/s1-1.md"
+    if damage == "missing":
+        draft_path.rename(draft_path.with_name("s1-2.md"))
+    else:
+        draft_path.write_bytes(b"Different report")
+    app, _ = app_for(tmp_path, [write("Fresh verified draft"), tool("send_email", **EMAIL)], saver)
+    with TestClient(app) as client:
+        client.post(
+            "/approvals/" + approval["id"],
+            json={
+                "decision": decision,
+                **({"payload": {**EMAIL, "body": "changed"}} if decision == "modify" else {}),
+            },
+        ).raise_for_status()
+        drain(client)
+        assert not list(root.glob("outbox/*.json"))
+        assert client.get("/approvals/" + approval["id"]).json()["status"] == "resolved"
+        (fresh,) = pending(client, key)
+        assert fresh["id"] != approval["id"] and fresh["proposed_action"]["occurrence"] == "1:4"
+        refused = app.state.task_service.tasks.tool_events(key)[-3]
+        assert refused.output["error"] == "report_not_ready" and not refused.meta["charged"]
+        assert client.get("/tasks/" + key).json()["status"] != "completed"
+
+
+@pytest.mark.parametrize("ending", ["limit", "false_finish"])
+def test_combined_premature_proposals_cannot_bypass_turn_limit_or_finish(tmp_path, ending):
+    proposal = tool("send_email", **EMAIL)
+    last = proposal if ending == "limit" else finish("Wrote and sent it", email_only=True)
+    app, fake = app_for(
+        tmp_path,
+        [draft(sub(1, tools=["send_email"])), proposal, last],
+        max_tool_calls_per_subtask=1,
+        max_subtask_retries=0,
+    )
+    with TestClient(app) as client:
+        key = submit(client)
+        (failure,) = pending(client, key)
+        assert failure["trigger"] == "repeated_subtask_failure"
+        errors = app.state.task_service.tasks.tool_events(key)
+        assert [e.output["error"] for e in errors] == (
+            ["report_not_ready", "tool_call_limit"] if ending == "limit" else ["report_not_ready"]
+        )
+        assert all(not e.meta["charged"] for e in errors) and len(fake.requests) == 3
+        assert not list((tmp_path / "workspace").glob("outbox/*.json"))
+        assert not (tmp_path / "workspace" / key / "report.md").exists()
+
+
+def test_combined_review_revision_preserves_original_delivery(tmp_path):
+    app, _ = app_for(
+        tmp_path,
+        [
+            draft(sub(1, tools=["send_email"])),
+            write("Original"),
+            tool("send_email", **EMAIL),
+            finish(),
+            rejected(),
+            write("Revised"),
+            finish(),
+            accepted(),
+        ],
+    )
+    with TestClient(app) as client:
+        key = submit(client)
+        (approval,) = pending(client, key)
+        client.post("/approvals/" + approval["id"], json={"decision": "approve"}).raise_for_status()
+        drain(client)
+        task = client.get("/tasks/" + key).json()
+        assert task["status"] == "completed" and task["result"].startswith("Revised")
+        assert [
+            e.status
+            for e in app.state.task_service.tasks.tool_events(key)
+            if e.name == "send_email"
+        ] == ["escalated", "ok"]
+        (artifact,) = (tmp_path / "workspace").glob("outbox/*.json")
+        assert json.loads(artifact.read_bytes()) == EMAIL
+
+
+def test_legacy_combined_checkpoint_without_receipt_requires_fresh_proposal(tmp_path, monkeypatch):
+    from conductor.tools import executor
+
+    saver = InMemorySaver(serde=checkpoint_serializer())
+    invoke = executor.ToolExecutor.invoke
+
+    async def pre_guard(self, context, name, arguments, **options):
+        options.pop("draft_matches", None)
+        return await invoke(self, context, name, arguments, **options)
+
+    with monkeypatch.context() as old:
+        old.setattr(executor.ToolExecutor, "invoke", pre_guard)
+        old.setattr(executor, "step_requirements", lambda *_: StepRequirements(delivery=True))
+        app, _ = app_for(
+            tmp_path, [draft(sub(1, tools=["send_email"])), tool("send_email", **EMAIL)], saver
+        )
+        with TestClient(app) as client:
+            key = submit(client)
+            (legacy,) = pending(client, key)
+    app, fake = app_for(tmp_path, [write("Fresh report"), tool("send_email", **EMAIL)], saver)
+    with TestClient(app) as client:
+        client.post("/approvals/" + legacy["id"], json={"decision": "approve"}).raise_for_status()
+        drain(client)
+        (fresh,) = pending(client, key)
+        assert fresh["id"] != legacy["id"] and fresh["proposed_action"]["occurrence"] == "1:3"
+        assert "report_not_ready" in fake.requests[0].messages[-1].content
+        assert client.get("/approvals/" + legacy["id"]).json()["status"] == "resolved"
+        assert not list((tmp_path / "workspace").glob("outbox/*.json"))
+
+
+@pytest.mark.parametrize("matching", [True, False])
+def test_reconcile_existing_artifact_with_lost_draft(tmp_path, matching):
+    saver = InMemorySaver(serde=checkpoint_serializer())
+    app, _ = app_for(
+        tmp_path, [draft(sub(1, tools=["send_email"])), write(), tool("send_email", **EMAIL)], saver
+    )
+    with TestClient(app) as client:
+        key = submit(client)
+        (approval,) = pending(client, key)
+        app.state.task_service.fill = lambda: None
+        client.post(
+            "/approvals/" + approval["id"],
+            json={"decision": "modify", "payload": {**EMAIL, "body": "modified"}},
+        ).raise_for_status()
+    root = tmp_path / "workspace"
+    (root / key / "drafts/s1-1.md").unlink()
+    outbox = root / "outbox"
+    outbox.mkdir()
+    artifact = outbox / (sha256(approval["id"].encode()).hexdigest() + ".json")
+    artifact.write_bytes(
+        json.dumps({**EMAIL, "body": "modified" if matching else "conflict"}).encode()
+    )
+    original = artifact.read_bytes()
+    stat = artifact.stat()
+    app, _ = app_for(tmp_path, [finish()], saver)
+    with TestClient(app) as client:
+        drain(client)
+        events = [
+            e for e in app.state.task_service.tasks.tool_events(key) if e.name == "send_email"
+        ]
+        assert [e.status for e in events] == ["escalated", "ok" if matching else "error"]
+        assert client.get("/tasks/" + key).json()["error"] == (
+            "report_unverified" if matching else "outbox_conflict"
+        )
+        assert list(outbox.iterdir()) == [artifact] and artifact.read_bytes() == original
+        assert artifact.stat().st_mtime_ns == stat.st_mtime_ns
+        assert not (root / key / "report.md").exists()
+
+
+def test_combined_retry_cannot_borrow_previous_attempt_write(tmp_path):
+    app, _ = app_for(
+        tmp_path,
+        [
+            draft(sub(1, tools=["send_email"])),
+            write(),
+            blocked(),
+            tool("send_email", **EMAIL),
+            finish("Wrote and delivered"),
+        ],
+    )
+    with TestClient(app) as client:
+        key = submit(client)
+        (approval,) = pending(client, key)
+        assert approval["trigger"] == "repeated_subtask_failure"
+        (event,) = [
+            e for e in app.state.task_service.tasks.tool_events(key) if e.name == "send_email"
+        ]
+        assert event.meta["attempt"] == 2 and event.output["error"] == "report_not_ready"
+        assert (tmp_path / "workspace" / key / "drafts/s1-1.md").exists()
+        assert not list((tmp_path / "workspace").glob("outbox/*.json"))

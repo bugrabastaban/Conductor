@@ -11,6 +11,7 @@ from hashlib import sha256
 
 from pydantic import BaseModel, JsonValue, ValidationError
 
+from conductor.graph.requirements import step_requirements
 from conductor.runtime import Clock, IdGenerator
 from conductor.schemas import FaultInjection, Plan, Specialist, TraceEvent, TraceStatus, TraceType
 from conductor.tools.approval import (
@@ -21,8 +22,10 @@ from conductor.tools.approval import (
     arguments_hash,
     plan_declares_tool,
 )
+from conductor.tools.delivery import simulated_artifact
 from conductor.tools.registry import Execution, Registration, ToolRegistry
 from conductor.tools.schemas import SendEmailInput, SendEmailOutput, ToolError, ToolFailure
+from conductor.tools.workspace import Workspace
 from conductor.trace.context import CURRENT_NODE
 from conductor.trace.recorder import TraceRecorder
 from conductor.trace.redaction import safe_trace
@@ -50,6 +53,7 @@ class ToolExecutor:
         clock: Clock,
         ids: IdGenerator,
         *,
+        outbox: Workspace | None = None,
         approvals: ApprovalSource | None = None,
         max_calls: int = 6,
         monotonic: Callable[[], float] = time.monotonic,
@@ -63,6 +67,7 @@ class ToolExecutor:
         self._recorder = recorder
         self._clock = clock
         self._ids = ids
+        self._outbox = outbox
         self._approvals = approvals
         self._max_calls = max_calls
         self._time = monotonic
@@ -153,6 +158,7 @@ class ToolExecutor:
         observe: Callable[[TraceEvent], None] | None = None,
         previously_gated: bool = False,
         argument_error: ToolError | None = None,
+        draft_matches: Callable[[], bool] | None = None,
     ) -> BaseModel:
         started = self._time()
         entry = self.registry._get(name)
@@ -186,6 +192,22 @@ class ToolExecutor:
                 raise ToolFailure(
                     "invalid_input", "Arguments failed tool schema validation."
                 ) from None
+
+            def check_deadline() -> None:
+                if self._time() >= started + metadata.timeout_s:
+                    raise TimeoutError
+
+            combined = False
+
+            def check_prerequisite() -> None:
+                check_deadline()
+                if combined and (draft_matches is None or not draft_matches()):
+                    raise ToolFailure(
+                        "report_not_ready",
+                        "Write the required report to report.md in this attempt, then submit a fresh email proposal.",
+                        retryable=True,
+                    )
+
             if metadata.sensitive:
                 if previously_gated:
                     raise ToolFailure(
@@ -200,16 +222,51 @@ class ToolExecutor:
                     context.approval_id,
                 )
                 approval_id = approved_call(self._approvals, key, metadata.input_schema)
+                plan = self._plans[context.task_id]
+                step = next(step for step in plan.subtasks if step.id == context.subtask_id)
+                requirements = step_requirements(plan, step)
+                combined = name == "send_email" and (
+                    draft_matches is not None or requirements.report and requirements.delivery
+                )
                 if approval_id is None:
+                    check_prerequisite()
                     raise ApprovalRequired(key, validated.model_dump(mode="json"))
+                if combined:
+                    # Recovery may acknowledge an already published exact call, even if
+                    # its draft has since disappeared. This path never creates a file.
+                    if self._outbox is None or not isinstance(validated, SendEmailInput):
+                        raise ToolFailure("outbox_unavailable", "Cannot verify delivery storage.")
+                    receipt, content = simulated_artifact(approval_id, validated)
+                    try:
+                        existing = self._outbox.read(receipt.path, check_deadline)
+                    except ToolFailure as failure:
+                        if failure.result.error != "file_not_found":
+                            raise
+                        if approval_id in self._published:
+                            raise ToolFailure(
+                                "outbox_missing", "Recorded delivery artifact is missing."
+                            ) from None
+                    else:
+                        if existing != content:
+                            raise ToolFailure(
+                                "outbox_conflict",
+                                "Existing simulated artifact differs from the approved content.",
+                            )
+                        # Restore the original handler charge if its success row was lost.
+                        if approval_id not in self._published:
+                            self._attempts[
+                                (context.task_id, context.subtask_id, context.attempt)
+                            ] += 1
+                            self._windows[context.task_id, name].append(self._time())
+                            charged = True
+                        output = receipt.model_dump(mode="json")
+                        status = TraceStatus.OK
+                        return receipt
+                    check_prerequisite()
             if approval_id not in self._published:
                 self._charge(context, entry)
                 charged = True
             deadline = started + metadata.timeout_s
-
-            def check_deadline() -> None:
-                if self._time() >= deadline:
-                    raise TimeoutError
 
             check_deadline()
             async with self._timeout(max(0, deadline - self._time())):
@@ -217,7 +274,11 @@ class ToolExecutor:
                     context,
                     entry,
                     validated,
-                    Execution(approval_id, check_deadline, context.run_index),
+                    Execution(
+                        approval_id,
+                        check_prerequisite if combined else check_deadline,
+                        context.run_index,
+                    ),
                 )
                 result = metadata.output_schema.model_validate(result.model_dump())
             output = result.model_dump(mode="json")

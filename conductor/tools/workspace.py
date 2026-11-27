@@ -266,6 +266,10 @@ class Workspace:
             raise ToolFailure("reserved_path", "Workspace outbox writes require the email tool.")
         return self._write(parts, content, check_deadline)
 
+    @property
+    def outbox_workspace(self) -> "Workspace":
+        return self
+
     def _write_outbox(self, name: str, content: str, check_deadline: Callable[[], None]) -> str:
         parts = _components(name)
         if len(parts) != 1:
