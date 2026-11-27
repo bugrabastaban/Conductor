@@ -9,7 +9,7 @@ from test_graph import EMAIL, accepted, draft, finish, sub, tool, write
 from test_t07_trace import NOW, app_for
 
 from conductor.api.events import frames, parse_cursor
-from conductor.db.models import ApprovalRow, TaskRow, TraceEventRow
+from conductor.db.models import ApprovalRow, TaskEventRow, TaskRow, TraceEventRow
 from conductor.schemas import TaskCreate, TraceStatus, TraceType
 from conductor.trace import read
 
@@ -51,6 +51,31 @@ async def read_available(runner, task_id, cursor=None):
             runner, task_id, parse_cursor(cursor, task_id), disconnected, wait=on_idle
         )
     ]
+
+
+def approval_barrier_gap(runner, stream):
+    starts = [
+        data["id"]
+        for _, kind, data in stream
+        if kind == "trace"
+        and data["name"] == "await_decision"
+        and data["meta"]["phase"] == "started"
+    ]
+    (start,) = starts
+    (finish,) = [
+        position
+        for position, (_, kind, data) in enumerate(stream)
+        if kind == "trace"
+        and data["name"] == "await_decision"
+        and data["status"] == "ok"
+        and data["meta"]["phase"] == "finished"
+        and data["parent_id"] == start
+    ]
+    left, right = (int(stream[position][0][2:]) for position in (finish - 1, finish))
+    assert right == left + 2
+    with runner.tasks.sessions() as session:
+        assert session.get(TaskEventRow, left + 1) is None
+    return finish
 
 
 def test_task_replay_handoff_approval_resume_and_cursor(tmp_path):
@@ -137,6 +162,11 @@ def test_task_replay_handoff_approval_resume_and_cursor(tmp_path):
         response = client.get(f"/tasks/{key}/events", headers={"Last-Event-ID": before[-1][0]})
         assert response.headers["content-type"].startswith("text/event-stream")
         assert decode(response.text) == live
+        resumed_at = approval_barrier_gap(runner, combined)
+        after_gap = client.get(
+            f"/tasks/{key}/events", headers={"Last-Event-ID": combined[resumed_at - 1][0]}
+        )
+        assert decode(after_gap.text) == combined[resumed_at:]
         assert (
             decode(client.get(f"/tasks/{key}/events", headers={"Last-Event-ID": live[-1][0]}).text)
             == []

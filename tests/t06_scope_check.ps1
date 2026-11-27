@@ -21,7 +21,8 @@ function Test-Path($LiteralPath, $PathType) {
 function Get-Content([switch]$Raw, $LiteralPath) { $reportContent }
 
 $script:postCalls = 0
-$cases = @('exact', 'submitted', 'recipient-qualified', 'report-only', 'missing-tool', 'ambiguous', 'combined',
+$cases = @('exact', 'submitted', 'recipient-qualified', 'successfully', 'successfully-with-recipient',
+    'wrong-confirmation-recipient', 'report-only', 'missing-tool', 'ambiguous', 'combined',
     'wrong-recipient', 'mismatched-task', 'upstream-pending', 'prior-delivery', 'missing-report', 'empty-report',
     'premature-artifact', 'extra-pending')
 foreach ($case in $cases) {
@@ -47,6 +48,9 @@ foreach ($case in $cases) {
     switch ($case) {
         'submitted' { $delivery.expected_output = 'Confirmation that the recommendation email has been submitted for sending.' }
         'recipient-qualified' { $delivery.expected_output = 'Confirmation that the email containing the report has been sent to team@example.com.' }
+        'successfully' { $delivery.expected_output = 'Confirmation that the recommendation email has been sent successfully.' }
+        'successfully-with-recipient' { $delivery.expected_output = 'Confirmation that the recommendation email has been sent successfully to team@example.com.' }
+        'wrong-confirmation-recipient' { $delivery.expected_output = 'Confirmation that the recommendation email has been sent successfully to wrong@example.test.' }
         'report-only' { $approvalFixture.subtask_id = $report.id }
         'missing-tool' { $delivery.inputs = @($report.id, 'tool:read_file') }
         'ambiguous' { $delivery.description += ' Write another report.' }
@@ -62,7 +66,7 @@ foreach ($case in $cases) {
     }
     $failure = $null
     try { $result = @(Find-EmailApproval 'synthetic-task' 6>$null) } catch { $failure = $_ }
-    if ($case -in 'exact','submitted','recipient-qualified') {
+    if ($case -in 'exact','submitted','recipient-qualified','successfully','successfully-with-recipient') {
         if ($failure) { throw $failure }
         if ($result.Count -ne 1 -or $result[0].id -ne $approvalFixture.id) { throw "Invalid return for $case" }
     } elseif (-not $failure -or $failure.Exception.Message -notmatch '^(Approval|Proposed|Unexpected|Found|Expected)') {

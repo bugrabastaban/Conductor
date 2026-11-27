@@ -23,7 +23,15 @@ from conductor.llm.base import FakeLLM
 async def phase(name, root, database, *, separate=False):
     outbox = root / "workspace" / "outbox"
     arguments = LONG_EMAIL if separate else EMAIL
-    effective = {**arguments, "to": "approved@example.test"} if separate else arguments
+    effective = (
+        {
+            **arguments,
+            "to": "approved@example.test",
+            "body": "Owner replacement\n" + arguments["body"],
+        }
+        if separate
+        else arguments
+    )
     decision = "modify" if separate else "approve"
     delivery_step = "s2" if separate else "s1"
     occurrence = "2:1" if separate else "1:2"
@@ -67,7 +75,7 @@ async def phase(name, root, database, *, separate=False):
     if name == "pause":
         script = (
             [
-                delivery_plan(qualified=True),
+                delivery_plan(qualified=True, successfully=True),
                 write("Verified maintenance report."),
                 tool("send_email", **EMAIL),
                 finish(),
@@ -79,7 +87,10 @@ async def phase(name, root, database, *, separate=False):
         )
         script.append(tool("send_email", **arguments))
     elif name in ("finish", "finish-before-record"):
-        script = [finish(DELIVERY_CONFIRMATION) if separate else finish(), accepted()]
+        script = [
+            finish(DELIVERY_CONFIRMATION, email_only=True) if separate else finish(),
+            accepted(),
+        ]
     fake = FakeLLM(script)
     cfg = Settings(
         _env_file=None,
@@ -217,7 +228,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     dbname = f"conductor_t06_verify_{args.suffix}"
     root = Path(".cache") / dbname
-    local = Settings().database_url
+    local = Settings(_env_file=None).database_url
     if local.host not in ("localhost", "127.0.0.1", "::1"):
         raise SystemExit("Verification requires a local PostgreSQL server.")
     if args.phase == "create":
