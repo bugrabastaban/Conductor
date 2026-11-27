@@ -715,6 +715,119 @@ def test_delivery_survives_confirmation_or_review_failure_without_resending(tmp_
         assert [e.status for e in events] == ["escalated", "ok"]
 
 
+def test_post_delivery_exception_requires_human_retry_and_new_sensitive_approval(tmp_path):
+    arguments = {**EMAIL, "to": "ops@example.test"}
+    exception_message = "Synthetic specialist failure before completion validation"
+    app, fake = app_for(
+        tmp_path,
+        [
+            delivery_plan(combined=True),
+            write("Accepted upstream maintenance summary"),
+            finish(),
+            accepted(),
+            tool("send_email", **arguments),
+            RuntimeError(exception_message),
+            tool("send_email", **arguments),
+        ],
+        max_subtask_retries=1,
+    )
+    with TestClient(app) as client:
+        key = submit_delivery(client)
+        runner = app.state.task_service
+        report = tmp_path / "workspace" / key / "report.md"
+        original = report.read_bytes()
+        outbox = tmp_path / "workspace" / "outbox"
+        (first,) = pending(client, key)
+        assert first["trigger"] == "sensitive_tool" and first["subtask_id"] == "s2"
+        assert first["proposed_action"] == {
+            "tool": "send_email",
+            "arguments": arguments,
+            "occurrence": "1:1",
+        }
+        assert not list(outbox.glob("*.json"))
+        assert len(fake.requests) == 5
+
+        client.post("/approvals/" + first["id"], json={"decision": "approve"}).raise_for_status()
+        drain(client)
+        (failure,) = pending(client, key)
+        assert failure["trigger"] == "repeated_subtask_failure" and failure["subtask_id"] == "s2"
+        task = client.get("/tasks/" + key).json()
+        assert task["status"] == "awaiting_approval" and task["result"] is None
+        assert [(step["id"], step["status"]) for step in task["subtasks"]] == [
+            ("s1", "done"),
+            ("s2", "failed"),
+        ]
+        outcome = delivery_outcome(client, key)
+        assert outcome.status == "failed" and outcome.attempt == outcome.failures == 1
+        assert outcome.review is None and outcome.report_hash is None
+        assert outcome.result.output == "" and len(fake.requests) == 6
+
+        (receipt,) = outcome.deliveries
+        authorization = receipt.authorization(key, "s2")
+        assert (authorization.approval_id, authorization.occurrence) == (first["id"], "1:1")
+        assert receipt.arguments.model_dump() == arguments
+        assert approved_call(runner.approvals, authorization, SendEmailInput) == first["id"]
+        (artifact,) = outbox.glob("*.json")
+        assert artifact.name == sha256(first["id"].encode()).hexdigest() + ".json"
+        assert json.loads(artifact.read_bytes()) == arguments
+        rows = runner.tasks.trace.events(key)
+        deliveries = [row for row in rows if row.type == "tool_call" and row.name == "send_email"]
+        assert [row.status for row in deliveries] == ["escalated", "ok"]
+        assert deliveries[-1].meta["approval_id"] == first["id"]
+        assert deliveries[-1].output == receipt.receipt.model_dump()
+        (llm_failure,) = [row for row in rows if row.name == "llm_call_failed"]
+        assert llm_failure.type == "error" and llm_failure.meta["attempt"] == 1
+        assert deliveries[-1].seq < llm_failure.seq
+        assert not any(row.name == "specialist_retry" for row in rows)
+        assert exception_message not in client.get(f"/tasks/{key}/trace").text
+        assert report.read_bytes() == original
+
+        client.post("/approvals/" + failure["id"], json={"decision": "approve"}).raise_for_status()
+        drain(client)
+        (second,) = pending(client, key)
+        assert second["id"] not in (first["id"], failure["id"])
+        assert second["trigger"] == "sensitive_tool" and second["subtask_id"] == "s2"
+        assert second["proposed_action"] == {**first["proposed_action"], "occurrence": "2:1"}
+        for approval_id in (first["id"], failure["id"], second["id"]):
+            key_for_second = replace(authorization, occurrence="2:1", approval_id=approval_id)
+            assert approved_call(runner.approvals, key_for_second, SendEmailInput) is None
+        deliveries = [row for row in runner.tasks.tool_events(key) if row.name == "send_email"]
+        assert [row.status for row in deliveries] == ["escalated", "ok", "escalated"]
+        assert len(fake.requests) == 7
+        assert list(outbox.glob("*.json")) == [artifact]
+        assert report.read_bytes() == original
+        assert client.get("/tasks/" + key).json()["status"] == "awaiting_approval"
+
+
+def test_specialist_exception_without_verified_delivery_uses_normal_retry(tmp_path):
+    app, fake = app_for(
+        tmp_path,
+        [
+            delivery_plan(combined=True),
+            write("Accepted upstream maintenance summary"),
+            finish(),
+            accepted(),
+            RuntimeError("Synthetic specialist failure before completion validation"),
+            tool("send_email", **{**EMAIL, "to": "ops@example.test"}),
+        ],
+        max_subtask_retries=1,
+    )
+    with TestClient(app) as client:
+        key = submit_delivery(client)
+        (approval,) = client.get("/approvals", params={"task_id": key}).json()
+        assert approval["trigger"] == "sensitive_tool" and approval["status"] == "pending"
+        assert approval["proposed_action"]["occurrence"] == "2:1"
+        outcome = delivery_outcome(client, key)
+        assert (outcome.attempt, outcome.failures) == (2, 1) and not outcome.deliveries
+        rows = app.state.task_service.tasks.trace.events(key)
+        (retry,) = [row for row in rows if row.name == "specialist_retry"]
+        assert retry.meta["attempt"] == 1 and retry.output["next_attempt"] == 2
+        deliveries = [row for row in rows if row.type == "tool_call" and row.name == "send_email"]
+        assert [row.status for row in deliveries] == ["escalated"]
+        assert len(fake.requests) == 6
+        assert not list((tmp_path / "workspace" / "outbox").glob("*.json"))
+
+
 def test_new_identical_invocation_after_delivery_requires_a_separate_approval(tmp_path):
     app, _ = app_for(
         tmp_path,
