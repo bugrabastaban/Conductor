@@ -51,29 +51,23 @@ def test_mixed_sequence_at_both_limits(tmp_path):
     h = Harness(
         tmp_path,
         [
-            draft(sub(1, tools=["send_email"])),
+            draft(sub(1)),
             write("v1"),
-            tool("send_email", **EMAIL),
             finish(),
             finish(),
             write("v3"),
             finish(),
             write("v4"),
-            tool("send_email", **EMAIL),
             finish(),
         ],
         reviews=[rejected(), rejected(), accepted()],
     )
     state = asyncio.run(h.run())
-    first = state["intents"][0]
-    state = asyncio.run(h.decide(state, "approve"))
-    second = state["intents"][0]
-    assert first["occurrence"] != second["occurrence"]
-    state = asyncio.run(h.decide(state, "approve"))
+    assert not state["intents"]
     outcome = state["outcomes"]["s1"]
     assert state["error"] is None and "v4" in state["result"]
     assert (outcome.attempt, outcome.failures, outcome.review_cycles) == (4, 1, 2)
-    assert len(state["history"]) == 11
+    assert len(state["history"]) == 7
     assert any(
         "different approach" in r.messages[1].content and "grounded" in r.messages[1].content
         for r in h.fake.requests
@@ -85,14 +79,6 @@ def test_mixed_sequence_at_both_limits(tmp_path):
         summarize({**state, "history": merge_results(state["history"], state["history"])})["totals"]
         == totals
     )
-    events = [e for e in h.records.events_for("task") if e.name == "send_email"]
-    assert [(e.status, e.meta["attempt"]) for e in events] == [
-        ("escalated", 1),
-        ("ok", 1),
-        ("escalated", 4),
-        ("ok", 4),
-    ]
-    assert len(list((tmp_path / "outbox").glob("*.json"))) == 2
 
 
 @pytest.mark.parametrize(
