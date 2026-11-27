@@ -10,6 +10,7 @@ from pathlib import Path
 
 import httpx
 from psycopg import connect, sql
+from t07_check_report import check_report
 from test_approval_lifecycle import DELIVERY_CONFIRMATION, DELIVERY_GOAL, delivery_plan
 from test_graph import EMAIL, accepted, blocked, draft, finish, sub, tool, write
 from test_writer_contract import LONG_EMAIL
@@ -20,7 +21,7 @@ from conductor.db.tasks import Tasks
 from conductor.llm.base import FakeLLM
 
 
-async def phase(name, root, database, *, separate=False):
+async def phase(name, root, database, *, separate=False, modify=False):
     outbox = root / "workspace" / "outbox"
     arguments = LONG_EMAIL if separate else EMAIL
     effective = (
@@ -29,10 +30,10 @@ async def phase(name, root, database, *, separate=False):
             "to": "approved@example.test",
             "body": "Owner replacement\n" + arguments["body"],
         }
-        if separate
+        if separate or modify
         else arguments
     )
-    decision = "modify" if separate else "approve"
+    decision = "modify" if separate or modify else "approve"
     delivery_step = "s2" if separate else "s1"
     occurrence = "2:1" if separate else "1:2"
     prior_email_events = ["error", "escalated"] if separate else ["escalated"]
@@ -56,7 +57,7 @@ async def phase(name, root, database, *, separate=False):
                 "arguments": arguments,
                 "occurrence": occurrence,
             }
-            assert payload == (effective if separate else None)
+            assert payload == (effective if decision == "modify" else None)
             saved_events = conn.execute(
                 "SELECT status FROM trace_events WHERE task_id=%s AND type='tool_call' "
                 "AND name='send_email' ORDER BY seq",
@@ -91,6 +92,8 @@ async def phase(name, root, database, *, separate=False):
             finish(DELIVERY_CONFIRMATION, email_only=True) if separate else finish(),
             accepted(),
         ]
+    if name == "damaged":
+        script = [blocked(), blocked()]
     fake = FakeLLM(script)
     cfg = Settings(
         _env_file=None,
@@ -143,25 +146,59 @@ async def phase(name, root, database, *, separate=False):
             await asyncio.gather(*runner.active)
             task = (await client.get("/tasks/" + key)).json()
             records = (await client.get("/approvals", params={"task_id": key})).json()
-            (approval,) = records
+            (approval,) = [row for row in records if row["trigger"] == "sensitive_tool"]
             if name in ("pause", "resolve"):
                 assert task["status"] == "awaiting_approval" and approval["status"] == "pending"
                 assert not (root / "workspace" / "outbox").exists()
                 if separate and name == "pause":
                     report = (root / "workspace" / key / "report.md").read_bytes()
                     (root / "report-digest").write_text(sha256(report).hexdigest())
+                if decision == "modify":
+                    print(
+                        "Owner pause check:",
+                        check_report(database, root / "workspace", "pause", key, approval["id"]),
+                    )
+                if not separate:
+                    cp = await runner.saver.aget_tuple({"configurable": {"thread_id": key}})
+                    outcome = cp.checkpoint["channel_values"]["outcomes"][delivery_step]
+                    digest = sha256(
+                        (root / "workspace" / key / "drafts/s1-1.md").read_bytes()
+                    ).hexdigest()
+                    assert outcome.report_hash == digest
+                    assert outcome.continuation["occurrence"] == occurrence
+                    assert not (root / "workspace" / key / "report.md").exists()
                 if name == "resolve":
                     runner.fill = lambda: None  # Lose the volatile wakeup after SQL commits.
                     r = await client.post(
                         "/approvals/" + approval["id"],
-                        json={"decision": decision, **({"payload": effective} if separate else {})},
+                        json={
+                            "decision": decision,
+                            **({"payload": effective} if decision == "modify" else {}),
+                        },
                     )
                     assert r.status_code == 200
                     assert (await client.get("/tasks/" + key)).json()["status"] == "queued"
+            elif name == "damaged":
+                assert approval["status"] == "resolved" and approval["decision"] == decision
+                assert task["status"] == "awaiting_approval" and not list(outbox.glob("*.json"))
+                assert [r["trigger"] for r in records if r["status"] == "pending"] == [
+                    "repeated_subtask_failure"
+                ]
+                events = [e for e in runner.tasks.tool_events(key) if e.name == "send_email"]
+                assert [e.status for e in events] == ["escalated", "error"]
+                assert (
+                    events[-1].output["error"] == "report_not_ready"
+                    and not events[-1].meta["charged"]
+                )
             elif name in ("finish", "finish-before-record"):
                 assert task["status"] == "completed" and approval["decision"] == decision, task[
                     "error"
                 ]
+                if decision == "modify":
+                    print(
+                        "Owner completion check:",
+                        check_report(database, root / "workspace", "complete", key, approval["id"]),
+                    )
                 (artifact,) = outbox.iterdir()
                 if before is not None:
                     assert os.path.samestat(before, artifact.stat())
@@ -214,6 +251,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "phase",
         choices=(
+            "damaged",
             "create",
             "pause",
             "resolve",
@@ -225,6 +263,7 @@ if __name__ == "__main__":
     )
     parser.add_argument("suffix", type=int)
     parser.add_argument("--separate-delivery", action="store_true")
+    parser.add_argument("--modify", action="store_true")
     args = parser.parse_args()
     dbname = f"conductor_t06_verify_{args.suffix}"
     root = Path(".cache") / dbname
@@ -245,5 +284,11 @@ if __name__ == "__main__":
     else:
         with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
             runner.run(
-                phase(args.phase, root, local.set(database=dbname), separate=args.separate_delivery)
+                phase(
+                    args.phase,
+                    root,
+                    local.set(database=dbname),
+                    separate=args.separate_delivery,
+                    modify=args.modify,
+                )
             )
