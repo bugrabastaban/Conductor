@@ -5,6 +5,7 @@ from typing import cast
 
 from pydantic import JsonValue
 
+from conductor.agents import REVIEWER_REQUIREMENTS_VERSIONS
 from conductor.db.approvals import Intent
 from conductor.graph.report import TaskWorkspace
 from conductor.graph.requirements import step_requirements
@@ -88,7 +89,11 @@ def apply_decisions(
         assert key is not None
         sub = next(s for s in plan.subtasks if s.id == key)
         reviewer_version = state.get("reviewer_prompt_version")
-        requirements = step_requirements(plan, sub) if reviewer_version == "v3" else None
+        requirements = (
+            step_requirements(plan, sub)
+            if reviewer_version in REVIEWER_REQUIREMENTS_VERSIONS
+            else None
+        )
         item = state["outcomes"][key].model_copy(deep=True)
         item.usage = Usage()
         item.human_approval_id = record.id

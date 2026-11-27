@@ -8,7 +8,7 @@ from conductor.agents.reviewer import assess, verdict
 from conductor.config.defaults import REVIEWER_PASS_SCORE
 from conductor.config.settings import Settings
 from conductor.llm.base import FakeLLM, LLMResponse
-from conductor.llm.live import LiveCalls, cache_key
+from conductor.llm.live import LiveCalls, ReplayMiss, cache_key
 from conductor.schemas import ReviewCriteria
 
 
@@ -72,3 +72,40 @@ def test_reviewer_cache_identity_and_parameters(tmp_path):
         {"messages": r.messages[1:]},
     ):
         assert cache_key("provider", r) != cache_key("provider", r.model_copy(update=changes))
+
+
+def test_reviewer_v4_cache_isolated_from_v3(tmp_path):
+    config = Settings(_env_file=None)
+    limits = {config.llm_provider: 100}
+    fake = FakeLLM(
+        [
+            LLMResponse(text=json.dumps(assessment())),
+            LLMResponse(text=json.dumps(assessment("complete"))),
+        ]
+    )
+    live = LiveCalls(tmp_path, limits)
+    replay = LiveCalls(tmp_path, limits, mode="replay")
+    evidence = {
+        "expected_output": "Fare comparison and break-even analysis",
+        "candidate": "Fare comparison",
+    }
+
+    async def review(calls, version):
+        return await assess(
+            config, calls, lambda: fake, evidence, lambda _: None, prompt_version=version
+        )
+
+    async def run():
+        old = await review(live, "v3")
+        with pytest.raises(ReplayMiss):
+            await review(replay, "v4")
+        new = await review(live, "v4")
+        assert [old.verdict, new.verdict] == ["accept", "reject"]
+        assert await review(replay, "v3") == old
+        assert await review(replay, "v4") == new
+        v3, v4 = fake.requests
+        assert v3.messages[1:] == v4.messages[1:]
+        assert v3.response_schema is v4.response_schema is ReviewCriteria
+        assert cache_key(config.llm_provider, v3) != cache_key(config.llm_provider, v4)
+
+    asyncio.run(run())

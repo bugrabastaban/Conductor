@@ -214,13 +214,15 @@ def test_confirmation_must_match_the_recipient_identified_in_the_plan():
     assert not is_delivery_only(unrelated, writer)
 
 
-@pytest.mark.parametrize("version", ["v1", "v2", "v3"])
+@pytest.mark.parametrize(
+    ("version", "reviewer"), [("v1", "v1"), ("v2", "v1"), ("v3", "v2"), ("v3", "v3")]
+)
 def test_eligible_approval_checkpoint_keeps_its_writer_contract_after_upgrade(
-    tmp_path, monkeypatch, version
+    tmp_path, monkeypatch, version, reviewer
 ):
     monkeypatch.setattr(workflow, "WRITER_PROMPT_VERSION", version)
-    if version == "v3":
-        monkeypatch.setattr(workflow, "REVIEWER_PROMPT_VERSION", "v2")
+    active_reviewer = workflow.REVIEWER_PROMPT_VERSION
+    monkeypatch.setattr(workflow, "REVIEWER_PROMPT_VERSION", reviewer)
     saver = InMemorySaver(serde=checkpoint_serializer())
     legacy = response({"decision": {"name": "send_email", "arguments_json": json.dumps(EMAIL)}})
     proposal = legacy if version == "v1" else tool("send_email", **EMAIL)
@@ -232,7 +234,7 @@ def test_eligible_approval_checkpoint_keeps_its_writer_contract_after_upgrade(
         assert fake.requests[-1].response_schema is schema
         system_prompt = fake.requests[-1].messages[0]
     monkeypatch.setattr(workflow, "WRITER_PROMPT_VERSION", "v3")
-    monkeypatch.setattr(workflow, "REVIEWER_PROMPT_VERSION", "v3")
+    monkeypatch.setattr(workflow, "REVIEWER_PROMPT_VERSION", active_reviewer)
     app, fake = app_for(tmp_path, [finish(), accepted()], saver)
     with TestClient(app) as client:
         client.post("/approvals/" + approval["id"], json={"decision": "approve"}).raise_for_status()
@@ -242,12 +244,20 @@ def test_eligible_approval_checkpoint_keeps_its_writer_contract_after_upgrade(
         assert f"writer: {version}" in task["result"] or version == "v1"
         assert fake.requests[0].response_schema is schema
         assert fake.requests[0].messages[0] == system_prompt
-        reviewer = "v2" if version == "v3" else "v1"
         old_prompt = Path(f"conductor/agents/prompts/reviewer_{reviewer}.md").read_text(
             encoding="utf-8"
         )
         assert fake.requests[1].messages[0].content == old_prompt
-        assert "requirements" not in fake.requests[1].messages[1].content
+        if reviewer == "v3":
+            assert "reviewer: v3" in task["result"]
+            evidence = json.loads(fake.requests[1].messages[1].content.splitlines()[1])
+            assert evidence["requirements"] == {
+                "verified_report": True,
+                "authorized_simulated_delivery": True,
+            }
+            assert evidence["authorized_delivery_receipts"][0]["approval_id"] == approval["id"]
+        else:
+            assert "requirements" not in fake.requests[1].messages[1].content
         assert all(
             e.prompt_version == version for e in app.state.task_service.tasks.tool_events(key)
         )

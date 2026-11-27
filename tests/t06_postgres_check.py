@@ -212,7 +212,7 @@ async def phase(name, root, database, *, separate=False, modify=False):
                 report = (root / "workspace" / key / "report.md").read_bytes()
                 assert report.decode() == task["result"]
                 assert "writer: v3" in task["result"]
-                assert "reviewer: v3" in task["result"]
+                assert "reviewer: v4" in task["result"]
                 turns = 9 if separate else 5
                 assert task["totals"]["tokens_in"] == 10 * turns
                 assert task["totals"]["tokens_out"] == 3 * turns

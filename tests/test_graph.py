@@ -24,7 +24,7 @@ GOAL = "Compare the three cloud plans and email the recommendation."
 REPORT = "# Recommendation\nChoose Boreal for the lowest annual cost, $810."
 PUBLISHED = (
     REPORT
-    + "\n\n<!-- Conductor prompt versions: researcher: v2; writer: v3; supervisor: v2; reviewer: v3; analyst: v1 -->\n"
+    + "\n\n<!-- Conductor prompt versions: researcher: v2; writer: v3; supervisor: v2; reviewer: v4; analyst: v1 -->\n"
 )
 EMAIL = {"to": "team@example.com", "subject": "Report", "body": "See the report."}
 

@@ -9,6 +9,7 @@ from pydantic import Field, JsonValue
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from conductor.agents import REVIEWER_REQUIREMENTS_VERSIONS
 from conductor.agents.plan_validation import validate_plan
 from conductor.db.models import ApprovalRow, TaskRow, TraceEventRow
 from conductor.db.tasks import Tasks
@@ -296,11 +297,15 @@ class Approvals:
                         version if isinstance(version, str) and version in ("v2", "v3") else "v1"
                     )
                     reviewer_version = (
-                        "v3"
+                        context.step.get("reviewer_prompt_version")
                         if isinstance(context.step, dict)
-                        and context.step.get("reviewer_prompt_version") == "v3"
                         else None
                     )
+                    if (
+                        not isinstance(reviewer_version, str)
+                        or reviewer_version not in REVIEWER_REQUIREMENTS_VERSIONS
+                    ):
+                        reviewer_version = None
                     if (
                         plan
                         and any(

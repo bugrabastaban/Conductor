@@ -14,6 +14,7 @@ from langgraph.types import Command, Send, interrupt
 from conductor.agents import (
     RESEARCHER_PROMPT_VERSION,
     REVIEWER_PROMPT_VERSION,
+    REVIEWER_REQUIREMENTS_VERSIONS,
     WRITER_PROMPT_VERSION,
 )
 from conductor.agents.plan_validation import ready_subtasks, topological_order, validate_plan
@@ -289,7 +290,9 @@ async def run_graph(
             deps = {key: state["outcomes"][key].evidence for key in sub.depends_on}
             reviewer_version = state.get("reviewer_prompt_version")
             requirements = (
-                step_requirements(state["plan"], sub) if reviewer_version == "v3" else None
+                step_requirements(state["plan"], sub)
+                if reviewer_version in REVIEWER_REQUIREMENTS_VERSIONS
+                else None
             )
             delivery_only, upstream_report_hash = delivery_scope(state, sub, requirements)
             sends.append(
@@ -475,7 +478,7 @@ async def run_graph(
                 evidence["revision_observations"] = [
                     entry for entry in job.prior_evidence if entry.get("attempt") != job.attempt
                 ]
-            if review_version in ("v2", "v3"):
+            if review_version == "v2" or review_version in REVIEWER_REQUIREMENTS_VERSIONS:
                 evidence["authorized_delivery_receipts"] = [
                     {
                         "approval_id": delivery.approval_id,
@@ -560,7 +563,7 @@ async def run_graph(
                     subtask = ordered[-1]
                     requirements = (
                         step_requirements(state["plan"], subtask)
-                        if state.get("reviewer_prompt_version") == "v3"
+                        if state.get("reviewer_prompt_version") in REVIEWER_REQUIREMENTS_VERSIONS
                         else None
                     )
                     _, delivery_report = delivery_scope(state, subtask, requirements)

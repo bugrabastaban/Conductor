@@ -6,7 +6,11 @@ from contextvars import ContextVar
 from hashlib import sha256
 from pathlib import Path
 
-from conductor.agents import RESEARCHER_PROMPT_VERSION, WRITER_PROMPT_VERSION
+from conductor.agents import (
+    RESEARCHER_PROMPT_VERSION,
+    REVIEWER_REQUIREMENTS_VERSIONS,
+    WRITER_PROMPT_VERSION,
+)
 from conductor.tools.schemas import ToolFailure
 from conductor.tools.workspace import Workspace, _components
 from conductor.trace.redaction import EMAIL
@@ -127,8 +131,8 @@ def report_content(
     )
     if writer_version == "v3":
         versions = (
-            "writer: v3; supervisor: v2; reviewer: v3; analyst: v1"
-            if reviewer_version == "v3"
+            f"writer: v3; supervisor: v2; reviewer: {reviewer_version}; analyst: v1"
+            if reviewer_version in REVIEWER_REQUIREMENTS_VERSIONS
             else "writer: v3; supervisor, reviewer: v2; analyst: v1"
         )
     return (
