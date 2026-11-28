@@ -287,6 +287,14 @@ Parent/child structure forms the trace tree: task -> node -> llm_call / tool_cal
 
 `GET /analytics/summary` returns: task counts by status, success rate, mean and p50/p95 task duration, mean cost per task, cost by agent, cost by model, tool usage counts and failure rates, escalation rate overall and by trigger, mean human wait time, review reject rate.
 
+The summary also returns `latency_by_event_type` entries with `event_type`, `p50_ms`, `p95_ms`, and `sample_count`, sorted by canonical trace event type. It uses the recorded milliseconds in the selected task cohort and the same linear interpolation as task duration percentiles. Sample eligibility is:
+
+- `llm_call` includes billed live responses, including invalid structured responses, and legacy successful calls with a positive recorded latency and no billing flag. Cached responses, nonbillable provider failures, and cache misses are excluded.
+- `tool_call` includes charged successful and failed executor calls. It measures executor time, including local work when a search returns a cache hit. Approval gates, uncharged calls, and replay cache misses are excluded. Simulated email delivery is excluded because the existing receipt trace cannot distinguish a new write from recovered publication.
+- Other event types are excluded. They record milestones or aggregate spans that may overlap child calls. Approval wait remains a separate metric. Each eligible persisted trace row contributes once, including when clients replay its stream event. Missing, negative, and nonfinite latency is omitted. An eligible measured zero is retained. Types with no eligible samples are omitted, and an empty distribution is returned as an empty list.
+
+`tasks_over_time` contains `date` and `count` entries sorted by UTC calendar date. Each task in the existing creation-time cohort contributes once regardless of status. The same inclusive `from` and exclusive `to` instants apply to both series and the rest of the summary. An explicit bound sets the first or last calendar day intersecting the interval. An unbounded side uses the earliest or latest populated day in the cohort. For spans of up to 366 days, the series includes zero-count days in that range. Wider spans return only populated days to bound zero-filling and retain all task counts. Empty cohorts return an empty list.
+
 ---
 
 ## 11. Frontend
