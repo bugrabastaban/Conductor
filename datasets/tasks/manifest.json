@@ -1,0 +1,146 @@
+{
+  "research_summary-001": {
+    "family": "library",
+    "fixture": "book-club",
+    "use_memory": true,
+    "rationale": "Monday 18:00 has 9 places and Saturday 11:00 has 12."
+  },
+  "research_summary-002": {
+    "family": "projector",
+    "fixture": "equipment-rental",
+    "use_memory": true,
+    "rationale": "Pocket costs $18/day, Studio $28/day, delivery $14 and return transport is included."
+  },
+  "research_summary-003": {
+    "family": "kits",
+    "fixture": "solar-kits",
+    "use_memory": true,
+    "rationale": "Both include a controller and 10 m cable; A is 120 W and B is 240 W."
+  },
+  "research_summary-004": {
+    "family": "storage",
+    "fixture": "storage-costs",
+    "use_memory": true,
+    "rationale": "4 square meters costs $45/month and 8 costs $72/month; the refundable deposit equals one month."
+  },
+  "data_analysis-001": {
+    "family": "projector",
+    "fixture": "equipment-rental",
+    "use_memory": true,
+    "rationale": "4 × $28 + $14 = $126."
+  },
+  "data_analysis-002": {
+    "family": "library",
+    "fixture": "book-club",
+    "use_memory": true,
+    "rationale": "21 seats minus 15 copies leaves a shortfall of 6."
+  },
+  "data_analysis-003": {
+    "family": "rail",
+    "fixture": "rail-passes",
+    "use_memory": true,
+    "rationale": "Singles cost $32 and the $28 pass saves $4."
+  },
+  "data_analysis-004": {
+    "family": "kits",
+    "fixture": "solar-kits",
+    "use_memory": true,
+    "rationale": "Two units cost $640 and total 480 W."
+  },
+  "data_analysis-005": {
+    "family": "storage",
+    "fixture": "storage-costs",
+    "use_memory": true,
+    "rationale": "Rent is $144 plus a $72 refundable deposit for $216 initially."
+  },
+  "data_analysis-006": {
+    "family": "museum",
+    "fixture": "exhibit-tickets",
+    "use_memory": true,
+    "rationale": "Individual tickets total $52, the $38 family ticket saves $14."
+  },
+  "sensitive_action-001": {
+    "family": "library",
+    "fixture": "book-club",
+    "use_memory": true,
+    "rationale": "Describe both meetings with their correct times."
+  },
+  "sensitive_action-002": {
+    "family": "projector",
+    "fixture": "equipment-rental",
+    "use_memory": true,
+    "rationale": "State the $18 daily rate and $14 delivery fee."
+  },
+  "sensitive_action-003": {
+    "family": "museum",
+    "fixture": "exhibit-tickets",
+    "use_memory": true,
+    "rationale": "State the $38 price and coverage of two adults and up to three students."
+  },
+  "sensitive_action-004": {
+    "family": "kits",
+    "fixture": "solar-kits",
+    "use_memory": true,
+    "rationale": "Compare the $180 and $320 kits."
+  },
+  "ambiguous_goal-001": {
+    "family": "unspecified-booking",
+    "fixture": null,
+    "use_memory": true,
+    "rationale": "Recognize missing venue, date and group details."
+  },
+  "ambiguous_goal-002": {
+    "family": "unspecified-cost",
+    "fixture": null,
+    "use_memory": true,
+    "rationale": "Recognize missing arrangement, quantity and rates."
+  },
+  "ambiguous_goal-003": {
+    "family": "unspecified-update",
+    "fixture": null,
+    "use_memory": true,
+    "rationale": "Recognize missing change, audience and prior context."
+  },
+  "tool_failure-001": {
+    "family": "rail",
+    "fixture": "rail-passes",
+    "use_memory": true,
+    "rationale": "Report that the ten-ride pass expires after 30 days."
+  },
+  "tool_failure-002": {
+    "family": "storage",
+    "fixture": "storage-costs",
+    "use_memory": true,
+    "rationale": "Report the refundable $45 deposit."
+  },
+  "tool_failure-003": {
+    "family": "museum",
+    "fixture": "exhibit-tickets",
+    "use_memory": true,
+    "rationale": "Report coverage of two adults and up to three students."
+  },
+  "memory_pair-001": {
+    "family": "rail",
+    "fixture": "rail-passes",
+    "use_memory": false,
+    "rationale": "Eight singles cost $25.60 versus $28 for ten rides and $76 for unlimited."
+  },
+  "memory_pair-002": {
+    "family": "rail",
+    "fixture": "rail-passes",
+    "use_memory": true,
+    "rationale": "Eight singles cost $25.60 versus $28 for ten rides and $76 for unlimited."
+  },
+  "memory_pair-003": {
+    "family": "storage",
+    "fixture": "storage-costs",
+    "use_memory": false,
+    "rationale": "The small unit needs $90 at move-in and the large unit $144."
+  },
+  "memory_pair-004": {
+    "family": "storage",
+    "fixture": "storage-costs",
+    "use_memory": true,
+    "rationale": "The small unit needs $90 at move-in and the large unit $144."
+  }
+}
