@@ -1,10 +1,10 @@
 import { createParser, type EventSourceMessage } from "eventsource-parser";
 import type { Trace } from "./client";
 
-export type Connection = "connecting" | "connected" | "reconnecting" | "disconnected";
+export type Connection = "connecting" | "connected" | "reconnecting" | "disconnected" | "finished";
 export type Signal =
   | { kind: "trace"; trace: Trace; historical: boolean }
-  | { kind: "refresh"; taskId: string };
+  | { kind: "refresh"; taskId: string; source: "status" | "approval" };
 
 type Cursor = { phase: "h" | "e"; offset: number; part: number };
 
@@ -58,7 +58,7 @@ export function streamCursor(taskId: string | undefined, emit: (event: Signal) =
       if (frame.event === "trace" && taskId && isTrace(data)) {
         signal = { kind: "trace", trace: data, historical: next.phase === "h" };
       } else if (frame.event === "status" || frame.event === "approval") {
-        signal = { kind: "refresh", taskId: data.task_id };
+        signal = { kind: "refresh", taskId: data.task_id, source: frame.event };
       } else {
         return;
       }
@@ -143,7 +143,11 @@ export async function followStream(options: StreamOptions) {
     if (openedAt !== undefined && performance.now() - openedAt >= 30_000) retries = 0;
     const terminal = await reconcile(signal, cleanEnd).catch(() => false);
     if (signal.aborted) return;
-    if (terminal || retries >= backoff.length) {
+    if (terminal) {
+      onState("finished");
+      return;
+    }
+    if (retries >= backoff.length) {
       onState("disconnected");
       return;
     }

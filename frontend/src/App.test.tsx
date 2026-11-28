@@ -1,21 +1,10 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
 import { expect, it, vi } from "vitest";
-import { App } from "./App";
 import { taskGoalError } from "./Tasks";
 import { statusLabel } from "./ui";
 import { evidence, firstStep, frame, run, stream, trace } from "./test/fixtures";
-
-function mount(path: string) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(<QueryClientProvider client={client}>
-    <MemoryRouter initialEntries={[path]}>
-      <App />
-    </MemoryRouter>
-  </QueryClientProvider>);
-}
+import { mount } from "./test/render";
 
 it("maps task and subtask statuses to visible English text", () => {
   expect(statusLabel("awaiting_approval")).toBe("Awaiting approval");
@@ -35,6 +24,7 @@ it("renders the task list and requests the next server page by last ID", async (
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     requests.push(url);
     if (url.endsWith("/events")) return stream([], true);
+    if (url.startsWith("/api/approvals?")) return Response.json([]);
     if (url.includes("cursor=rail-19")) return Response.json([{ ...run, id: "last", goal: "Last task" }]);
     return Response.json(Array.from({ length: 20 }, (_, idx) => ({ ...run, id: "rail-" + idx })));
   }));
@@ -50,12 +40,13 @@ it("shows task loading, a retryable error, and the empty state", async () => {
   let resolveFirst: (response: Response) => void = () => undefined;
   const first = new Promise<Response>(resolve => { resolveFirst = resolve; });
   vi.stubGlobal("fetch", vi.fn()
-    .mockImplementation((url: string) => url.endsWith("/events") ? Promise.resolve(stream([], true)) : first));
+    .mockImplementation((url: string) => url.endsWith("/events") ? Promise.resolve(stream([], true)) :
+      url.startsWith("/api/approvals?") ? Promise.resolve(Response.json([])) : first));
   mount("/tasks");
   expect(screen.getByRole("status", { name: "Loading task runs" })).toBeInTheDocument();
   resolveFirst(new Response("offline", { status: 503 }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Could not load tasks");
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json([])));
+  vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => Response.json([])));
   await userEvent.click(screen.getByRole("button", { name: "Retry" }));
   expect(await screen.findByText("No tasks yet")).toBeInTheDocument();
 });
@@ -66,6 +57,7 @@ it("validates task creation, prevents duplicate requests and navigates to the ne
   const pending = new Promise<Response>(resolve => { finish = resolve; });
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith("/events")) return stream([], true);
+    if (url.startsWith("/api/approvals?")) return Response.json([]);
     if (init?.method === "POST") {
       submitted.push(JSON.parse(String(init.body)));
       return pending;
@@ -96,6 +88,7 @@ it("validates task creation, prevents duplicate requests and navigates to the ne
 it("smoke renders the run, safely displays evidence and shows the published report", async () => {
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     if (url.endsWith("/events")) return stream([], true);
+    if (url.startsWith("/api/approvals?")) return Response.json([]);
     if (url.endsWith("/trace")) return Response.json({ task_id: run.id, roots: evidence });
     return Response.json(run);
   }));
@@ -108,7 +101,8 @@ it("smoke renders the run, safely displays evidence and shows the published repo
   expect(within(drawer).getByText("Fixture source t***@example.com")).toBeVisible();
   await userEvent.keyboard("{Escape}");
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  expect(screen.getByText(/<img src=x/)).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Silver Rail", level: 3 })).toBeInTheDocument();
+  expect(screen.queryByText(/<img src=x/)).not.toBeInTheDocument();
   expect(document.querySelector("img")).toBeNull();
   expect(screen.getByRole("button", { name: "Download" })).toBeVisible();
 });
@@ -116,6 +110,7 @@ it("smoke renders the run, safely displays evidence and shows the published repo
 it("shows the paused state with no graph or report and a retry for failed trace reads", async () => {
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     if (url.endsWith("/events")) return stream([], true);
+    if (url.startsWith("/api/approvals?")) return Response.json([]);
     if (url.endsWith("/trace")) return new Response("offline", { status: 503 });
     return Response.json({ ...run, plan: null, result: null, status: "awaiting_approval" });
   }));
@@ -133,7 +128,9 @@ it("updates a live node from trace evidence while keeping terminal snapshot stat
   }), { headers: { "Content-Type": "text/event-stream" } });
   let snapshot = { ...run, status: "running", subtasks: [{ ...firstStep, status: "pending" }], result: null };
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url === "/api/events") return stream([], true);
     if (url.endsWith("/events")) return events;
+    if (url.startsWith("/api/approvals?")) return Response.json([]);
     if (url.endsWith("/trace")) return Response.json({ task_id: run.id, roots: [] });
     return Response.json(snapshot);
   }));

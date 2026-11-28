@@ -2,18 +2,19 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { cva, type VariantProps } from "class-variance-authority";
 import { AlertTriangle, ArrowRight, CheckCircle2, Circle, CircleDashed, CircleX, Clock3, LoaderCircle, PauseCircle, X } from "lucide-react";
 import { motion } from "framer-motion";
-import type { ButtonHTMLAttributes, ReactNode } from "react";
-import type { SubtaskStatus, TaskStatus } from "./api/client";
+import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from "react";
+import type { SubtaskStatus, TaskStatus, Trace } from "./api/client";
 
 const buttonStyles = cva("button", {
   variants: { variant: { primary: "button-primary", secondary: "button-secondary", ghost: "button-ghost" } },
   defaultVariants: { variant: "primary" },
 });
 
-export function Button({ variant, className, type = "button", ...props }:
-  ButtonHTMLAttributes<HTMLButtonElement> & VariantProps<typeof buttonStyles>) {
-  return <button type={type} className={buttonStyles({ variant, className })} {...props} />;
-}
+export const Button = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & VariantProps<typeof buttonStyles>>(
+  function Button({ variant, className, type = "button", ...props }, ref) {
+    return <button ref={ref} type={type} className={buttonStyles({ variant, className })} {...props} />;
+  },
+);
 
 export function Modal({ title, description, open, onOpenChange, children, drawer = false,
   initialFocus, restoreFocus, showClose = true }:
@@ -75,6 +76,17 @@ export function StatePanel({ title, message, action, error = false }: {
 export function Skeleton({ label, rows = 4 }: { label: string; rows?: number }) {
   return <div className="skeleton-list" role="status" aria-label={label}>
     {Array.from({ length: rows }, (_, index) => <div key={index} className="skeleton" aria-hidden="true" />)}
+  </div>;
+}
+
+export function EvidenceValue({ label, value }: { label: string; value: Trace["output"] | undefined }) {
+  if (value === undefined || value === null) return null;
+  const truncated = typeof value === "object" && !Array.isArray(value) && "truncated" in value && value.truncated === true;
+  const text = truncated && "preview" in value && typeof value.preview === "string"
+    ? value.preview : typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  return <div className="trace-value">
+    <div><strong>{label}</strong>{truncated && <span>Truncated by the backend</span>}</div>
+    <pre tabIndex={0} aria-label={label + " evidence"}>{text}</pre>
   </div>;
 }
 

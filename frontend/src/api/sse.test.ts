@@ -60,7 +60,7 @@ describe("connection", () => {
       expect(reconcile.mock.calls.map(call => call[1])).toEqual([true, true]);
       expect(seen).toHaveLength(3);
       expect(seen[2]).toMatchObject({ kind: "trace", trace: { type: "memory_written" } });
-      expect(states).toEqual(["connecting", "connected", "reconnecting", "connected", "disconnected"]);
+      expect(states).toEqual(["connecting", "connected", "reconnecting", "connected", "finished"]);
     } finally { vi.useRealTimers(); }
   });
 

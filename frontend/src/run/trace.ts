@@ -1,4 +1,4 @@
-import type { Task, TaskStatus, Trace, TraceNode } from "../api/client";
+import type { Approval, Task, TaskStatus, Trace, TraceNode } from "../api/client";
 
 export type RecordedEvent = { trace: Trace; historical: boolean };
 
@@ -62,7 +62,7 @@ export function progress(events: RecordedEvent[]) {
 export const isTerminal = (status?: TaskStatus) =>
   status === "completed" || status === "failed" || status === "rejected";
 
-export function stages(task: Task, events: RecordedEvent[]) {
+export function stages(task: Task, events: RecordedEvent[], waiting: Pick<Approval, "trigger">[] = []) {
   const running = activeNodes(events);
   const has = (name: string) => events.some(({ trace }) => trace.type === "node" && trace.name === name);
   const reviewing = running.some(trace => trace.name === "reviewer") ||
@@ -75,13 +75,20 @@ export function stages(task: Task, events: RecordedEvent[]) {
   if (task.status === "rejected") return ["Rejected", "Pending", "Pending", "Pending"] as const;
   if (task.status === "queued") return ["Queued", "Pending", "Pending", "Pending"] as const;
   if (!task.plan) return [task.status === "failed" ? "Failed" : "Active", "Pending", "Pending", "Pending"] as const;
-  if (task.status === "awaiting_approval" && !dispatched) return ["Awaiting approval", "Pending", "Pending", "Pending"] as const;
+  if (task.status === "awaiting_approval") {
+    if (!dispatched || waiting.some(item => item.trigger === "low_plan_confidence")) {
+      return ["Awaiting approval", "Pending", "Pending", "Pending"] as const;
+    }
+    if (waiting.some(item => item.trigger === "low_review_score")) {
+      return ["Complete", "Paused", "Awaiting approval", "Pending"] as const;
+    }
+    return ["Complete", "Awaiting approval", reviews ? "Paused" : "Pending", "Pending"] as const;
+  }
   const failed = task.status === "failed";
   return [
     "Complete",
     failed ? (dispatched ? "Stopped" : "Pending") :
-      delivering || (!executing && reviewing) ? "Complete" :
-        task.status === "awaiting_approval" ? "Paused" : "Active",
+      delivering || (!executing && reviewing) ? "Complete" : "Active",
     failed ? (reviews ? "Stopped" : "Pending") :
       delivering ? "Complete" : reviewing ? "Active" : reviews ? "In progress" : "Pending",
     failed && delivering ? "Failed" : delivering ? "Active" : "Pending",
