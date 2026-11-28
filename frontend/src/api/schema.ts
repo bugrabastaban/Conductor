@@ -293,6 +293,10 @@ export interface components {
             live_llm_latency_samples: number;
             /** Mean Live Llm Latency Ms */
             mean_live_llm_latency_ms: number | null;
+            /** Latency By Event Type */
+            latency_by_event_type: components["schemas"]["EventLatency"][];
+            /** Tasks Over Time */
+            tasks_over_time: components["schemas"]["TaskDay"][];
         };
         /** Approval */
         Approval: {
@@ -352,6 +356,16 @@ export interface components {
          * @enum {string}
          */
         ApprovalTrigger: "low_plan_confidence" | "repeated_subtask_failure" | "sensitive_tool" | "low_review_score" | "budget_exceeded";
+        /** EventLatency */
+        EventLatency: {
+            event_type: components["schemas"]["TraceType"];
+            /** P50 Ms */
+            p50_ms: number;
+            /** P95 Ms */
+            p95_ms: number;
+            /** Sample Count */
+            sample_count: number;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -471,6 +485,16 @@ export interface components {
              * @default true
              */
             use_memory?: boolean;
+        };
+        /** TaskDay */
+        TaskDay: {
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
+            /** Count */
+            count: number;
         };
         /**
          * TaskStatus

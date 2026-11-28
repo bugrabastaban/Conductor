@@ -1,10 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { Activity, BarChart3, CircleDollarSign, Clock3, Layers3 } from "lucide-react";
+import { Activity, BarChart3, CircleDollarSign, Layers3 } from "lucide-react";
 import { useReducedMotion } from "framer-motion";
 import { useState, type FormEvent } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { analyticsKey, getAnalytics, type AnalyticsBounds, type AnalyticsSummary } from "../api/client";
 import { Button, Skeleton, StatePanel, money } from "../ui";
+import { EventLatencyChart, TaskVolumeChart } from "./CohortCharts";
 
 const percentFormatter = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 2 });
 const percent = (value: number) => percentFormatter.format(value);
@@ -54,16 +55,6 @@ function Series({ title, description, entries, rate = false }: {
   </section>;
 }
 
-function UnavailableChart({ title, message }: { title: string; message: string }) {
-  return <section className="panel chart-panel" aria-label={title}>
-    <header className="panel-header"><div><h2>{title}</h2></div></header>
-    <div className="chart-empty">
-      <span className="state-icon"><Clock3 size={18} aria-hidden="true" /></span>
-      <div><strong>Unavailable</strong><p>{message}</p></div>
-    </div>
-  </section>;
-}
-
 function Summary({ data, reset }: { data: AnalyticsSummary; reset: () => void }) {
   const cards = [
     { label: "Tasks", value: data.total_tasks.toLocaleString("en"), hint: data.terminal_tasks + " terminal", icon: Layers3 },
@@ -83,8 +74,8 @@ function Summary({ data, reset }: { data: AnalyticsSummary; reset: () => void })
       <Series title="Cost by agent" description="Attributed LLM cost in USD" entries={data.cost_usd_by_agent} />
       <Series title="Escalations by trigger" description="Share of tasks with each recorded approval trigger"
         entries={data.escalation_rate_by_trigger} rate />
-      <UnavailableChart title="Latency p50 / p95 by event type" message="The summary provides task duration percentiles only." />
-      <UnavailableChart title="Tasks over time" message="The summary does not include time buckets." />
+      <EventLatencyChart series={data.latency_by_event_type} />
+      <TaskVolumeChart series={data.tasks_over_time} />
     </div>
   </>;
 }

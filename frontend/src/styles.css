@@ -366,6 +366,16 @@ button.timeline-row:hover { background: var(--hover); }
 .chart-empty strong { color: var(--text); }
 .chart-legend > div { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: var(--s2); padding: var(--s1) 0; }
 .chart-legend dt { color: var(--muted); }
+.chart-key { display: flex; flex-wrap: wrap; gap: var(--s4); padding: var(--s3) var(--s5) 0; color: var(--muted); font-size: var(--small-size); }
+.chart-key li { display: inline-flex; align-items: center; gap: var(--s2); }
+.chart-swatch { width: var(--s3); height: var(--s2); border: 1px solid var(--accent); border-radius: var(--r1); background: var(--accent); }
+.chart-swatch-outline { background: var(--surface); }
+.daily-plot { height: calc(7 * var(--s6)); }
+.chart-note { padding: 0 var(--s5) var(--s2); color: var(--muted); font-size: var(--small-size); }
+.chart-table-scroll { max-height: calc(10 * var(--s5)); overflow: auto; }
+.chart-table { min-width: 0; font-size: var(--small-size); }
+.chart-table th, .chart-table td { padding: var(--s1) var(--s2); }
+.chart-table tbody th { background: transparent; color: var(--text); }
 .memory-filters .field:nth-child(2) { flex: 1; min-width: 10rem; }
 .memory-list { list-style: none; }
 .memory-list li { display: flex; justify-content: space-between; align-items: flex-start; padding: var(--s4) var(--s5); gap: var(--s4); }

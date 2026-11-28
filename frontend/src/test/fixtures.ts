@@ -62,6 +62,15 @@ export const summary: AnalyticsSummary = {
   escalation_rate_by_trigger: { sensitive_tool: .25, low_review_score: 0, budget_exceeded: 0 },
   mean_human_wait_ms: null, human_wait_samples: 0, review_reject_rate: 0, review_samples: 5,
   tasks_with_trace_root: 12, live_llm_latency_samples: 13, mean_live_llm_latency_ms: 30,
+  latency_by_event_type: [
+    { event_type: "llm_call", p50_ms: 24, p95_ms: 41.9, sample_count: 13 },
+    { event_type: "tool_call", p50_ms: 0, p95_ms: 0, sample_count: 1 },
+  ],
+  tasks_over_time: [
+    { date: "2026-11-26", count: 7 },
+    { date: "2026-11-27", count: 0 },
+    { date: "2026-11-28", count: 5 },
+  ],
 };
 
 export function frame(id: string, event: string, data: unknown) {
