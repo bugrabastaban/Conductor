@@ -1,4 +1,4 @@
-import type { Subtask, Task, Trace, TraceNode } from "../api/client";
+import type { AnalyticsSummary, Approval, Memory, Subtask, Task, Trace, TraceNode } from "../api/client";
 
 export const stamp = "2026-11-27T16:00:00Z";
 export const firstStep: Subtask = {
@@ -39,6 +39,30 @@ export const evidence: TraceNode[] = [{
     }),
   ],
 }];
+
+export const lesson: Memory = {
+  id: "memory-1", user_id: "demo", task_id: run.id, kind: "approach", created_at: stamp,
+  text: "Use the published fare table to compare yearly costs.",
+};
+
+export const approval: Approval = {
+  id: "approval-1", task_id: run.id, subtask_id: "s3", trigger: "sensitive_tool", level: "approve_action",
+  status: "pending", created_at: stamp, reasoning: "Delivery requires your confirmation.",
+  proposed_action: { tool: "send_email", arguments: { to: "fixture@example.invalid", subject: "Rail fares", body: "Offer summary" }, occurrence: "1:2" },
+  context: { goal: run.goal, plan: run.plan, step: { attempt: 1 }, completed_subtasks: [] },
+  related_memories: [lesson],
+};
+
+export const summary: AnalyticsSummary = {
+  total_tasks: 12, terminal_tasks: 10, task_counts_by_status: { completed: 7, failed: 3, running: 2 },
+  success_rate: .7, mean_task_duration_ms: 100, p50_task_duration_ms: 80, p95_task_duration_ms: 120,
+  mean_cost_usd_per_task: .0042, cost_usd_by_agent: { supervisor: .0021, writer: .0014 },
+  cost_usd_by_model: { "fixture-model": .0035 }, unattributed_cost_usd: 0,
+  tool_usage_counts: {}, tool_failure_rates: {}, tool_failure_samples: {}, escalation_rate: .25,
+  escalation_rate_by_trigger: { sensitive_tool: .25, low_review_score: 0, budget_exceeded: 0 },
+  mean_human_wait_ms: null, human_wait_samples: 0, review_reject_rate: 0, review_samples: 5,
+  tasks_with_trace_root: 12, live_llm_latency_samples: 13, mean_live_llm_latency_ms: 30,
+};
 
 export function frame(id: string, event: string, data: unknown) {
   return "id: " + id + "\nevent: " + event + "\ndata: " + JSON.stringify(data) + "\n\n";
