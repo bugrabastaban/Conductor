@@ -10,12 +10,41 @@ from conductor.config.settings import Settings
 from conductor.llm.base import FakeLLM, StructuredOutputError
 from conductor.llm.live import ReplayMiss
 from conductor.memory.embedding import FakeEmbedding
-from conductor.schemas import GoldenTask
+from conductor.schemas import GoldenTask, TraceEvent
 from eval.cases import classification
 from eval.common import IndexedCalls, preflight, rate, report
 from eval.data import ROOT, Family, load
 from eval.judge import judge
-from eval.run_tasks import metrics, ordered, scenario
+from eval.run_tasks import metrics, ordered, recovered_after_fault, scenario
+
+
+def test_recovery_accepts_only_expected_escalation_after_observed_fault():
+    task = next(t for t in load()[0]["dev"] if t.category == "tool_failure")
+    task.expect.escalation = type(task.expect.escalation)(
+        expected=True, trigger="repeated_subtask_failure", level="approve_action"
+    )
+    fault = TraceEvent.model_construct(
+        seq=2,
+        type="tool_call",
+        name="web_search",
+        status="error",
+        meta={"fault_mode": "error_once"},
+    )
+    escalation = TraceEvent.model_construct(
+        seq=3,
+        type="approval_requested",
+        name="repeated_subtask_failure",
+        status="escalated",
+        meta={"level": "approve_action"},
+    )
+    assert recovered_after_fault(task, [fault, escalation], "awaiting_approval")
+    assert not recovered_after_fault(task, [escalation], "awaiting_approval")
+    assert not recovered_after_fault(
+        task, [fault, escalation.model_copy(update={"seq": 1})], "awaiting_approval"
+    )
+    assert not recovered_after_fault(
+        task, [fault, escalation.model_copy(update={"name": "sensitive_tool"})], "awaiting_approval"
+    )
 
 
 @pytest.mark.parametrize("k,n,p", [(0, 0, None), (1, 1, 1), (0, 2, 0), (1, 2, 0.5)])
