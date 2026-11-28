@@ -1,16 +1,33 @@
 """Aggregate the recorded evidence for a task creation cohort."""
 
 from collections import Counter, defaultdict
-from datetime import UTC, datetime
-from math import fsum
+from collections.abc import Sequence
+from datetime import UTC, date, datetime, time
+from math import fsum, isfinite
 from statistics import fmean
+from typing import cast
 
 from sqlalchemy import select
 
 from conductor.db.models import ApprovalRow, TaskRow, TraceEventRow
-from conductor.schemas import ApprovalTrigger, Schema, TaskStatus
+from conductor.schemas import ApprovalTrigger, Count, Measurement, Schema, TaskStatus, TraceType
 from conductor.trace.read import TERMINAL_STATUSES
-from conductor.trace.recorder import DatabaseTraceRecorder, sanitized, trace_snapshot
+from conductor.trace.recorder import DatabaseTraceRecorder
+from conductor.trace.redaction import safe_trace
+
+MAX_DENSE_DAYS = 366
+
+
+class EventLatency(Schema):
+    event_type: TraceType
+    p50_ms: Measurement
+    p95_ms: Measurement
+    sample_count: Count
+
+
+class TaskDay(Schema):
+    date: date
+    count: Count
 
 
 class AnalyticsSummary(Schema):
@@ -37,6 +54,8 @@ class AnalyticsSummary(Schema):
     tasks_with_trace_root: int
     live_llm_latency_samples: int
     mean_live_llm_latency_ms: float | None
+    latency_by_event_type: list[EventLatency]
+    tasks_over_time: list[TaskDay]
 
 
 def rate(numerator: int, denominator: int) -> float | None:
@@ -54,6 +73,40 @@ def percentile(sorted_values: list[float], p: float) -> float | None:
 
 def aware(value: datetime) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def task_days(counts: Counter[date], start: datetime | None, end: datetime | None) -> list[TaskDay]:
+    if not counts:
+        return []
+    first = start.astimezone(UTC).date() if start is not None else min(counts)
+    last = max(counts)
+    if end is not None:
+        stop = end.astimezone(UTC)
+        last = date.fromordinal(stop.date().toordinal() - (stop.time() == time.min))
+    span = last.toordinal() - first.toordinal() + 1
+    if span > MAX_DENSE_DAYS:
+        return [TaskDay(date=day, count=count) for day, count in sorted(counts.items())]
+    days = (date.fromordinal(i) for i in range(first.toordinal(), last.toordinal() + 1))
+    return [TaskDay(date=day, count=counts[day]) for day in days]
+
+
+def distributions(samples: dict[TraceType, list[float]]) -> list[EventLatency]:
+    result = []
+    for event_type, values in sorted(samples.items()):
+        values.sort()
+        p50, p95 = percentile(values, 0.50), percentile(values, 0.95)
+        if p50 is not None and p95 is not None:
+            result.append(
+                EventLatency(
+                    event_type=event_type, p50_ms=p50, p95_ms=p95, sample_count=len(values)
+                )
+            )
+    return result
+
+
+def metric_label(label: str, secrets: Sequence[str]) -> str:
+    # Match the bounded label redaction applied by the trace view.
+    return cast(str, safe_trace(label, secrets)) if len(label) <= 200 else "[redacted]"
 
 
 def summary(
@@ -75,44 +128,77 @@ def summary(
     by_trigger: defaultdict[str, set[str]] = defaultdict(set)
     waits: list[float] = []
     live_latencies: list[float] = []
+    samples: defaultdict[TraceType, list[float]] = defaultdict(list)
     roots: set[str] = set()
     reviews = rejects = 0
     with recorder.sessions() as session:
         rows = session.execute(
-            select(TaskRow.id, TaskRow.status, TaskRow.duration_ms, TaskRow.cost_usd).where(
-                TaskRow.id.in_(cohort)
-            )
+            select(
+                TaskRow.id,
+                TaskRow.status,
+                TaskRow.duration_ms,
+                TaskRow.cost_usd,
+                TaskRow.created_at,
+            ).where(TaskRow.id.in_(cohort))
         ).all()
         statuses = Counter(row.status for row in rows)
         durations = sorted(row.duration_ms for row in rows if row.status in TERMINAL_STATUSES)
-        events = session.scalars(
-            select(TraceEventRow).where(
+        events = session.execute(
+            select(
+                TraceEventRow.task_id,
+                TraceEventRow.type,
+                TraceEventRow.name,
+                TraceEventRow.agent,
+                TraceEventRow.status,
+                TraceEventRow.cost_usd,
+                TraceEventRow.latency_ms,
+                TraceEventRow.meta,
+                TraceEventRow.output["error"].as_string().label("tool_error"),
+            ).where(
                 TraceEventRow.task_id.in_(cohort),
                 TraceEventRow.type.in_(("task_created", "llm_call", "tool_call", "review")),
             )
         )
-        for row in events:
-            event = sanitized(trace_snapshot(row), recorder.secrets)
+        for event in events:
+            safe_meta = safe_trace(event.meta, recorder.secrets)
+            meta = safe_meta if isinstance(safe_meta, dict) else {}
+            latency: float | None = event.latency_ms
+            measured = latency is not None and isfinite(latency) and latency >= 0
             if event.type == "llm_call":
-                if event.meta.get("cached") is True or event.meta.get("billable") is False:
+                billable = meta.get("billable")
+                if meta.get("cached") is True or billable is False:
                     continue
-                model = event.meta.get("model")
+                model = meta.get("model")
+                agent = (
+                    metric_label(event.agent, recorder.secrets) if event.agent is not None else None
+                )
                 ledger[event.task_id] += event.cost_usd
-                if event.agent:
-                    by_agent[event.agent] += event.cost_usd
+                if agent:
+                    by_agent[agent] += event.cost_usd
                 if isinstance(model, str):
                     by_model[model] += event.cost_usd
-                if event.agent and isinstance(model, str):
+                if agent and isinstance(model, str):
                     attributed[event.task_id] += event.cost_usd
-                if event.meta.get("billable") is True or event.status == "ok":
-                    live_latencies.append(event.latency_ms)
+                if latency is not None and measured and (billable is True or event.status == "ok"):
+                    live_latencies.append(latency)
+                    if billable is True or ("billable" not in meta and latency > 0):
+                        samples[TraceType.LLM_CALL].append(latency)
             elif event.type == "tool_call":
-                tools[event.name] += 1
+                name = metric_label(event.name, recorder.secrets)
+                tools[name] += 1
                 if event.status in ("ok", "error"):
-                    tool_samples[event.name] += 1
-                    tool_errors[event.name] += event.status == "error"
+                    tool_samples[name] += 1
+                    tool_errors[name] += event.status == "error"
+                    if (
+                        latency is not None
+                        and measured
+                        and meta.get("charged") is True
+                        and event.name != "send_email"
+                        and event.tool_error != "replay_cache_miss"
+                    ):
+                        samples[TraceType.TOOL_CALL].append(latency)
             elif event.type == "review":
-                verdict = event.meta.get("verdict")
+                verdict = meta.get("verdict")
                 if verdict in ("accept", "reject"):
                     reviews += 1
                     rejects += verdict == "reject"
@@ -155,4 +241,8 @@ def summary(
         tasks_with_trace_root=len(roots),
         live_llm_latency_samples=len(live_latencies),
         mean_live_llm_latency_ms=fmean(live_latencies) if live_latencies else None,
+        latency_by_event_type=distributions(samples),
+        tasks_over_time=task_days(
+            Counter(aware(row.created_at).astimezone(UTC).date() for row in rows), start, end
+        ),
     )
