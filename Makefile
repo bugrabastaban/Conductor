@@ -43,3 +43,14 @@ run-frontend:
 gen-types:
 	uv run --offline --no-sync --no-env-file python -c "import json; from pathlib import Path; from conductor.api.main import app; Path('.cache').mkdir(exist_ok=True); Path('.cache/openapi.json').write_text(json.dumps(app.openapi()), encoding='utf-8')"
 	$(NPM) --prefix frontend run gen-types
+
+.PHONY: eval-smoke eval-tasks eval-reviewer
+eval-smoke eval-tasks eval-reviewer: export CONDUCTOR_EVAL_ARGS := $(value ARGS)
+eval-smoke:
+	uv run --offline --no-sync --no-env-file python -m eval.run_tasks --split dev --limit 8
+
+eval-tasks:
+	uv run --offline --no-sync --no-env-file python -m eval.run_tasks
+
+eval-reviewer:
+	uv run --offline --no-sync --no-env-file python -m eval.run_reviewer
