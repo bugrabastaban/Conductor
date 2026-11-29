@@ -179,6 +179,22 @@ def error_code(error: Exception) -> str:
     return "infrastructure_failure"
 
 
+def dataset_digest(paths: Sequence[Path]) -> str:
+    identity = sha256()
+    for path in sorted(paths):
+        identity.update(
+            path.relative_to(ROOT).as_posix().encode()
+            + b"\0"
+            + path.read_bytes().replace(b"\r\n", b"\n")
+            + b"\0"
+        )
+    return identity.hexdigest()
+
+
+def git(*args: str) -> str:
+    return subprocess.check_output(["git", "-C", str(ROOT), *args], encoding="utf-8").strip()
+
+
 def report(
     kind: str,
     cfg: Settings,
@@ -191,20 +207,11 @@ def report(
     directory: Path = ROOT / "reports",
     instant: datetime | None = None,
 ) -> Path:
-    now = instant or RealClock().now()
-    identity = sha256()
-    for path in sorted(paths):
-        identity.update(
-            path.relative_to(ROOT).as_posix().encode()
-            + b"\0"
-            + path.read_bytes().replace(b"\r\n", b"\n")
-            + b"\0"
-        )
     judge = judge_config(cfg)
     metadata = {
         "kind": kind,
         "dataset_version": 1,
-        "dataset_sha256": identity.hexdigest(),
+        "dataset_sha256": dataset_digest(paths),
         "agent": [cfg.llm_provider, cfg.llm_model],
         "judge": [judge.llm_provider, judge.llm_model],
         "prompt_versions": {
@@ -237,6 +244,35 @@ def report(
         "synthetic": synthetic,
         **selection,
     }
+    provenance = {
+        "git": git("rev-parse", "HEAD"),
+        "dirty": bool(git("status", "--porcelain")),
+        "evaluation_inputs_clean": not git(
+            "status",
+            "--porcelain",
+            "--",
+            "conductor",
+            "eval",
+            "datasets",
+            "Makefile",
+            "uv.lock",
+            "pyproject.toml",
+        ),
+    }
+    return write_report(metadata, rows, metrics, provenance, directory, instant)
+
+
+def write_report(
+    metadata: dict[str, Any],
+    rows: list[dict[str, Any]],
+    metrics: dict[str, Any],
+    provenance: dict[str, Any],
+    directory: Path,
+    instant: datetime | None = None,
+) -> Path:
+    now = instant or RealClock().now()
+    kind: str = metadata["kind"]
+    synthetic: bool = metadata["synthetic"]
     directory.mkdir(exist_ok=True, parents=True)
     previous = None
     incomparable = []
@@ -268,13 +304,9 @@ def report(
             elif isinstance(value, (int, float)) and isinstance(prior, (int, float)):
                 measured_delta[name] = value - prior
 
-    def git(*args: str) -> str:
-        return subprocess.check_output(["git", "-C", str(ROOT), *args], encoding="utf-8").strip()
-
     record = {
         "configuration": metadata,
-        "git": git("rev-parse", "HEAD"),
-        "dirty": bool(git("status", "--porcelain")),
+        **provenance,
         "utc": now.isoformat(),
         "runs": len(rows),
         "metrics": metrics,

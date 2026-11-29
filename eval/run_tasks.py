@@ -158,8 +158,9 @@ async def scenario(
     engine = make_engine("sqlite:///" + (root / "tasks.sqlite").as_posix())
     create_tables(engine)
     clock = FixedClock(datetime(2026, 11, 23, 10, tzinfo=UTC))
+    identity = "pair-" + family.family if task.category == "memory_pair" else task.id
     ids = FixedIdGenerator(
-        str(uuid5(NAMESPACE_URL, f"conductor-eval/{task.id}/{index}/{i}")) for i in range(20000)
+        str(uuid5(NAMESPACE_URL, f"conductor-eval/{identity}/{index}/{i}")) for i in range(20000)
     )
     secrets = [
         value.get_secret_value()
@@ -181,7 +182,7 @@ async def scenario(
         root / "workspace",
         memory=memory,
     )
-    user = "eval-" + task.id
+    user = "eval-" + identity
     calls.index = index
     row: dict[str, Any] = {
         "id": task.id,
@@ -197,7 +198,7 @@ async def scenario(
     try:
         seeds = [
             Memory(
-                id=f"{task.id}-seed-{i}",
+                id=f"{identity}-seed-{i}",
                 user_id=user,
                 task_id="seed",
                 created_at=clock.now(),
@@ -514,14 +515,11 @@ async def main() -> None:
                 }
             row["memory_eligible"] = task.category == "memory_pair" and manifest[task.id].use_memory
             rows.append(row)
-    paths = [
-        ROOT / "datasets/tasks" / name for name in ("dev.jsonl", "test.jsonl", "manifest.json")
-    ] + list((ROOT / "datasets/tool_fixtures").rglob("*.json"))
     print(
         report(
             "tasks",
             cfg,
-            paths,
+            task_dataset_paths(),
             {"split": args.split, "ids": [t.id for t in selected], "repeat": args.repeat},
             rows,
             metrics(rows),
@@ -529,6 +527,12 @@ async def main() -> None:
     )
     if any(not row["success"] for row in rows):
         raise SystemExit(2)
+
+
+def task_dataset_paths() -> list[Path]:
+    return [
+        ROOT / "datasets/tasks" / name for name in ("dev.jsonl", "test.jsonl", "manifest.json")
+    ] + list((ROOT / "datasets/tool_fixtures").rglob("*.json"))
 
 
 if __name__ == "__main__":
