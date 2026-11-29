@@ -1,6 +1,6 @@
 # T11 offline verification and owner review
 
-The owner froze all 64 reviewed records on November 29, 2026 and authorized one 20-case live judge calibration. Live dispatch requires separate confirmation of remaining Groq request and token quota. Smoke, Reviewer and baseline runs await separate authorization.
+The owner froze all 64 reviewed records on November 29, 2026 and authorized one 20-case live judge calibration. The owner confirmed remaining Groq quota and the authorized calibration completed. Smoke, Reviewer and baseline runs await separate authorization.
 
 ## Review before spending quota
 
@@ -184,3 +184,23 @@ The original T11 implementation passed 418 backend and 50 frontend tests. Revise
 ### Final pre-live verification
 
 Dataset validation, six budget dry runs and the independent Git-blob digest check passed. The focused evaluation and aggregation suite passed 38 tests in 20.42 seconds, and `make lint` passed. In a pinned checkout with no dotenv file and all three provider credentials verified absent, `make test` passed 430 backend tests in 174.95 seconds and 50 frontend tests in 18.15 seconds. The original working tree also passed the complete suite. PowerShell 5.1 parsed the guide's commands. A dry rehearsal of the isolated checkout verified module resolution, model selection and calibration preflight. The installed uv required forward slashes in the absolute dotenv path. The commands above include that adjustment. No provider requests or live reports were produced.
+
+### First live calibration
+
+After the owner confirmed request and token headroom, the preliminary checkout ran the pinned calibration module once for all 20 cases, with repeat 1, run index 0 and an initially empty evaluation cache. A process-local monitor counted only HTTP status codes and read per-case usage. The process exited 0 after 188.344 seconds. Groq GPT-OSS 120B, judge v1, temperature 0 and the local 5 RPM override were in effect. Gemini remained configured as primary and received zero calls.
+
+| Human label | Judge pass | Judge fail |
+|---|---:|---:|
+| Pass | 10 | 0 |
+| Fail | 0 | 10 |
+
+Agreement was 20/20 (100%, 95% Wilson CI 83.89–100%). Factual accuracy, calculation accuracy, completeness, evidence grounding and recommendation/consistency each scored 4/4. There were zero disagreements, structured-output errors, provider errors or retries. All 20 observed HTTP responses were 200. The report contains every frozen ID and label once. Its per-call usage matches the 20 validated cache entries: 6,541 input and 4,655 output tokens, 11,196 total. All 20 calls were uncached with complete provider-reported counts. The repository pricing calculation gives USD 0.00377415 notional cost. Actual billing and remaining account quota were not measured.
+
+Original files in the preliminary checkout's reports directory:
+
+| File | SHA-256 of original bytes |
+|---|---|
+| 20261129T182634185258Z_calibration.json | 40df40e4495cad54d947fb9838650e2d71e59ab5cbdf902c87e45bc3e6bb5c8c |
+| 20261129T182634185258Z_calibration.md | 38f104e2f754395cafcca2aa0bbc86309b2d09a823415e27973bc9143b2bad61 |
+
+The cache and both original reports remain in the preliminary checkout. The sample uses ten matched pass/fail pairs. Agreement on these examples does not establish accuracy on longer golden-task deliverables. Subsequent windows await owner review.

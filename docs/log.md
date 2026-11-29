@@ -175,3 +175,9 @@
 - **Frozen.** Owner approved all 24 golden tasks, 20 Reviewer cases and 20 judge examples. Reverified revision `273f9731ea4d1e24e803cf261f2687afa20e4f36` and full digest `847d890bded9de0c846b326fe0b5978cd7ed418abefc0c15f430796ad51bd922` from the pinned preliminary checkout. The calibration digest is `df7c4ff4bf9371a955b43ddfeefd2887697a4ac488e3db63b36f0c5f1b21f16b`.
 - **Verified.** Created independent preliminary and baseline checkouts without copying credentials. Verified live mode, fixture tools, Gemini primary, Groq GPT-OSS 120B judge v1 at temperature zero, and the process-only 5 Groq RPM override. One-repeat calibration dry run estimated 40 Groq requests, eight minutes at the configured ceiling.
 - **Pending.** One live calibration is authorized subject to owner confirmation of sufficient remaining Groq requests and tokens. No live requests were made at preflight. Later windows require separate authorization.
+
+### T11 first live judge calibration
+
+- **Done.** The owner confirmed quota. One authorized live calibration at the frozen revision evaluated every case once with Groq GPT-OSS 120B, judge v1, temperature 0 and a process-only 5 RPM limit. [Calibration evidence and report checksums](t11-verification.md#first-live-calibration)
+- **Verified.** Agreement 20/20, Wilson 95% CI 83.89–100%, all five categories 4/4. Observed 20 HTTP 200 responses, zero retries and zero case errors. The original reports and cache reconcile to 11,196 provider-reported tokens and USD 0.00377415 notional cost over 188.344 seconds.
+- **Pending.** Await owner review. No smoke, Reviewer, dev or held-out evaluation ran. T11 remains open.
