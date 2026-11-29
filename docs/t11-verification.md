@@ -1,10 +1,10 @@
 # T11 offline verification and owner review
 
-T11 awaits review of the 64 draft records. The offline suite exercises the orchestration and scoring paths. Live task success, Reviewer performance and judge agreement remain unmeasured.
+External content review of all 64 records passed. Dataset freeze and live execution each await explicit owner authorization. The offline suite exercises the orchestration and scoring paths. Live task success, Reviewer performance and judge agreement remain unmeasured.
 
 ## Review before spending quota
 
-Read the [record-by-record review](t11-record-review.md). For each ID, compare its goal or candidate with the cited fixture or case evidence. Flag ambiguous answers, arithmetic errors, unrealistic approval expectations, and goals in different splits that could be solved by memorizing the same answer. Pay particular attention to the separate report and rejected delivery in `sensitive_action-004` and to whether the two memory lessons could change a meaningful planning choice. Review the 20 Reviewer labels and the 20 judge labels independently of any model predictions. Return corrections by ID or approve the records explicitly. Freeze the held-out split on approval. Authorizing a live run is a separate decision.
+The [review package](t11-record-review.md) contains the reviewed records. The external review and offline readiness checks are complete. The owner can use the revision and digests below to identify exactly what would be frozen.
 
 | Category | Dev | Held out | Total |
 |---|---:|---:|---:|
@@ -67,25 +67,68 @@ Use three separate quota windows. Recheck both provider dashboards, token headro
 | Day 2 | All twelve dev tasks | 300 | 14 |
 | Day 3 | All twelve held-out tasks | 300 | 15 |
 
-For an authorized live window, set the mode once in its PowerShell session. The commands below follow the order in the table.
+The three windows total **840 Gemini and 78 Groq requests** on a cold cache. These are estimates. This verification made zero provider requests. Consult the account dashboards for current remaining allowances. [Limits, token headroom and enforcement](budget.md#account-limits-and-enforcement)
+
+### Freeze candidate
+
+The candidate execution revision is `273f9731ea4d1e24e803cf261f2687afa20e4f36`. The reviewed records were committed at `c41ba148c4fcb3e7d7947467495cefe00a4a23de`. Compared with that commit, all 24 task IDs and records, 20 Reviewer records, 20 judge records, manifest and fixtures match. The loader passed the family and normalized-goal checks, including equal seed, goal, grading and fixture within each on/off pair. Reviewer labels remain 10 accept/10 reject and calibration labels remain 10 pass/10 fail. Lexical checks cannot rule out semantic overlap.
+
+| Identity under `eval.common.dataset_digest` | SHA-256 |
+|---|---|
+| Full reviewed package, 21 files | `847d890bded9de0c846b326fe0b5978cd7ed418abefc0c15f430796ad51bd922` |
+| Golden tasks, manifest and fixtures, 19 files | `a9088dcc506c5842ddd4721e70cba56875ffb4ae7091e19a96bc07530b810250` |
+| Reviewer cases | `c4797c54427bdccc139c0267bb15bd2956cb2542406682b64fc0b9a2aba5fa34` |
+| Judge calibration | `df7c4ff4bf9371a955b43ddfeefd2887697a4ac488e3db63b36f0c5f1b21f16b` |
+
+The digest sorts paths and hashes each repository-relative POSIX path, a NUL, its CRLF-to-LF normalized contents and another NUL. Independent hashing of the committed Git blobs reproduced each working-tree digest.
+
+### First live window, only after authorization
+
+Run one line at a time in Windows PowerShell 5.1, starting in the original repository with its installed Python environment. Use two fresh local checkouts of the pinned revision: one for preliminary evaluation and another for both baseline windows. The runners always use `.cache/eval-calls` relative to their checkout. `CACHE_DIR` affects the normal backend and does not redirect these evaluation runners. The commands read the original provider configuration without copying its credential file. The sibling directories must be new. Keep both for replay.
 
 ```powershell
+$repo = (Resolve-Path .).Path
+$rev = '273f9731ea4d1e24e803cf261f2687afa20e4f36'
+$pre = Join-Path (Split-Path $repo -Parent) 'conductor-t11-preliminary-273f973'
+$base = Join-Path (Split-Path $repo -Parent) 'conductor-t11-baseline-273f973'
+$py = (Resolve-Path (Join-Path $repo '.venv\Scripts\python.exe')).Path.Replace('\','/')
+$dotenv = (Resolve-Path (Join-Path $repo '.env')).Path.Replace('\','/')
+if ((Test-Path -LiteralPath $pre) -or (Test-Path -LiteralPath $base)) { throw 'Choose fresh paths for a new campaign, or inspect the existing campaign before resuming.' }
+foreach ($dest in @($pre,$base)) { git clone --local --no-checkout -- "$repo" "$dest"; if ($LASTEXITCODE) { throw 'Clone failed' }; git -C "$dest" checkout --detach "$rev"; if ($LASTEXITCODE) { throw 'Pinned checkout failed' } }
+Set-Location -LiteralPath $pre
 $env:EVAL_MODE = 'live'
-uv run --offline --no-sync --no-env-file python -m eval.judge_calibration
-make eval-smoke
-make eval-reviewer
-make eval-tasks "ARGS=--split dev"
-make eval-tasks "ARGS=--split test"
+$env:TOOLS_MODE = 'fixture'
+uv run --offline --no-project --env-file "$dotenv" "$py" -c "import os; from pathlib import Path; from eval.data import ROOT; from conductor.config.settings import Settings; from eval.common import judge_config; s=Settings(); assert ROOT==Path.cwd() and s.eval_mode=='live' and s.tools_mode=='fixture' and (s.llm_provider,s.llm_model,judge_config(s).llm_model)==('gemini','gemini-3.5-flash-lite','openai/gpt-oss-120b') and (s.gemini_rpm,s.groq_rpm,s.gemini_daily_call_budget,s.groq_daily_call_budget)==(15,30,500,1000) and s.gemini_api_key and s.groq_api_key and not os.getenv('CONDUCTOR_EVAL_ARGS'); print('Configuration verified')"; if ($LASTEXITCODE) { throw 'Stop before provider calls' }
 ```
 
-All windows share the indexed call cache. Day 2 may reuse day 1 smoke calls for the same inputs and run index. Its task results count, and cached tokens and calls retain their cache flags. Only runs flagged as measured live supply task latency samples. Notional cost includes observed billable calls only. Small eligible timing samples can be unrepresentative. A cold-cache estimate does not establish fresh measurement. Keep the smoke file separate.
+Recheck the dry runs and headroom for this window before the next three lines. Review each generated report before advancing. Commands below use the same modules and selections as the Make targets. The uv offline flag applies to dependency resolution. The evaluation mode explicitly permits provider calls.
+
+```powershell
+uv run --offline --no-project --env-file "$dotenv" "$py" -m eval.judge_calibration; if ($LASTEXITCODE) { throw 'Stop and inspect calibration' }
+uv run --offline --no-project --env-file "$dotenv" "$py" -m eval.run_tasks --split dev --limit 8; if ($LASTEXITCODE) { throw 'Stop and inspect smoke' }
+uv run --offline --no-project --env-file "$dotenv" "$py" -m eval.run_reviewer; if ($LASTEXITCODE) { throw 'Stop and inspect Reviewer results' }
+```
+
+**Stop conditions.** Pause before starting a command if the dashboards show insufficient or uncertain request or token headroom. Interrupt an active command if throttling persists, a provider becomes unavailable, or invalid structured judge output is observed. Inspect the sanitized failure and the dashboard before retrying. Review calibration errors and usage before smoke, and smoke failures before Reviewer. These runners retain failed rows and can continue to later cases until their final exit. An exit-code check only stops the next command. A valid judge disagreement is a measurement for review. Never force the daily guard or present an interrupted window as complete.
+
+### Later baseline windows
+
+After separate authorization and dashboard checks, switch to the fresh baseline checkout and use the same revision, configuration and run index. With the variables from above:
+
+```powershell
+Set-Location -LiteralPath $base
+uv run --offline --no-project --env-file "$dotenv" "$py" -m eval.run_tasks --split dev; if ($LASTEXITCODE) { throw 'Inspect dev observations before proceeding' }
+uv run --offline --no-project --env-file "$dotenv" "$py" -m eval.run_tasks --split test; if ($LASTEXITCODE) { throw 'Inspect held-out observations before aggregation' }
+```
+
+Run the last line on day 3. Baseline windows share only their own indexed cache. Preliminary smoke reports and calls stay in the preliminary checkout. Retries of an interrupted window can reuse validated successes. Replay stays cache-only and a miss fails. Per-task timing excludes runs containing cached LLM events. Read fresh timing and billable cost alongside eligible sample counts. Keep source reports in their originating checkout and aggregate from the baseline checkout.
 
 From the same revision, supply the actual complete dev and held-out JSON paths when prompted:
 
 ```powershell
 $devReport = Read-Host 'Complete dev JSON report path'
 $testReport = Read-Host 'Complete held-out JSON report path'
-uv run --offline --no-sync --no-env-file python -m eval.aggregate "$devReport" "$testReport"
+uv run --offline --no-project --no-env-file "$py" -m eval.aggregate "$devReport" "$testReport"
 ```
 
 The offline merger writes a timestamped `staged_tasks` JSON and Markdown pair alongside the source reports. It checks the current dataset digest and Git revision, clean evaluation inputs at collection, full split membership, configurations and complete unique task/index pairs. Both source file hashes and collection times are retained. Partial smoke, replay, synthetic and incompatible reports are rejected. Original rows, including failures, are preserved. Rates, Wilson intervals, costs and duration percentiles are recomputed from eligible rows. Previous reports that only carry a repository-wide dirty flag cannot certify clean evaluation inputs. Keep the actual source JSONs for reproducibility.
@@ -132,3 +175,7 @@ The original T11 implementation passed 418 backend and 50 frontend tests. Revise
 - Compared all 64 IDs and their order with commit `0072215` and checked that every ID appears in the review package. Golden records changed only for the two memory pairs. The exact Reviewer changes are rev-03/04, 05/06, 11/12, 13/14, 17/18 and 19/20. All 20 calibration examples changed. The dev/test category distribution remains 12/12.
 - Dataset validation and the normalized-goal/family leakage checks passed. The focused command `uv run --offline --no-sync --no-env-file python -m pytest tests/test_t11_eval.py tests/test_t11_staged.py -q --basetemp=.cache/t11-revised-focused -p no:cacheprovider` passed 38 tests in 23.86 seconds. The aggregation tests included overlapping, incomplete, dirty, incompatible and synthetic reports, and an asymmetric timing sample with two failed observations.
 - `make lint` passed after correcting a report-writer type annotation. With provider keys cleared and a separate pytest base directory, `make test` passed 430 backend tests in 125.77 seconds and 50 frontend tests in 24.72 seconds. Smoke, both splits, Reviewer and calibration ran in dry-run mode only. Live scores and label freeze await owner approval.
+
+### Final pre-live verification
+
+Dataset validation, six budget dry runs and the independent Git-blob digest check passed. The focused evaluation and aggregation suite passed 38 tests in 20.42 seconds, and `make lint` passed. In a pinned checkout with no dotenv file and all three provider credentials verified absent, `make test` passed 430 backend tests in 174.95 seconds and 50 frontend tests in 18.15 seconds. The original working tree also passed the complete suite. PowerShell 5.1 parsed the guide's commands. A dry rehearsal of the isolated checkout verified module resolution, model selection and calibration preflight. The installed uv required forward slashes in the absolute dotenv path. The commands above include that adjustment. No provider requests or live reports were produced.

@@ -67,6 +67,8 @@ container and its checkpoint data are disposable. [Postgres image](https://hub.d
 
 ### s7 Quotas
 
+These are the original T00 observations. For T11 planning use the November 29 account check, which supersedes Gemini's earlier TPM observation and records Groq's daily token ceiling. [Current quotas and enforcement](budget.md#account-limits-and-enforcement)
+
 | Provider, model, or plan | Dashboard RPM | Dashboard RPD | Dashboard TPM | Dashboard credits | Source |
 | --- | --- | --- | --- | --- | --- |
 | Gemini `gemini-3.5-flash-lite` | 15 | 500 | 30,000 | — | User observation. [AI Studio rate limits](https://aistudio.google.com/rate-limit) |
