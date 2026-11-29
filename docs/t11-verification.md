@@ -1,6 +1,6 @@
 # T11 offline verification and owner review
 
-The owner froze all 64 reviewed records on November 29, 2026. The live judge calibration and eight-task dev smoke are complete. The owner accepted the smoke as a preliminary measurement with three failed scenarios. The standalone Reviewer run awaits confirmation of Gemini quota. The dev and held-out baseline runs await separate authorization.
+The owner froze all 64 reviewed records on November 29, 2026. The live judge calibration, eight-task dev smoke and standalone Reviewer evaluation are complete. The owner accepted the smoke as a preliminary measurement with three failed scenarios. The Reviewer results await owner review. The dev and held-out baseline runs await separate authorization.
 
 ## Review before spending quota
 
@@ -250,3 +250,74 @@ The standalone Reviewer preflight used the existing preliminary checkout pinned 
 The effective settings are Gemini `gemini-3.5-flash-lite`, Reviewer v4, temperature 0, live evaluation mode, fixture tools, Gemini 15 RPM and Groq 5 RPM. The acceptance threshold is 0.75 with mandatory grounded and complete passes. The `eval.run_reviewer --repeat 1 --dry-run` command estimated 40 Gemini requests including retries and zero Groq requests. Live dispatch awaits owner confirmation of request and token headroom. The dry run consumed zero provider quota.
 
 In the separate credential-free test checkout, `make lint` passed and `make test` passed 430 backend and 50 frontend tests.
+
+### Authorized live standalone Reviewer evaluation
+
+After the owner confirmed Gemini quota, `eval.run_reviewer --repeat 1` ran once in the preliminary checkout at `273f9731ea4d1e24e803cf261f2687afa20e4f36`. All 20 frozen cases ran in order at run index 0 and produced valid structured assessments. The runner exited 0 in 73.422 seconds. The Reviewer dataset SHA-256 is `c4797c54427bdccc139c0267bb15bd2956cb2542406682b64fc0b9a2aba5fa34` and the full package SHA-256 is `847d890bded9de0c846b326fe0b5978cd7ed418abefc0c15f430796ad51bd922`.
+
+Gemini `gemini-3.5-flash-lite` used Reviewer v4, temperature 0, live evaluation mode and fixture tools. The process limits were Gemini 15 RPM and Groq 5 RPM. The score is the fraction of the four criteria that passed. Acceptance requires a score of at least 0.75 and passes for Grounded and Complete. All assessments used the Reviewer model and the frozen human labels supplied the comparison.
+
+| Measure | Count | Rate | 95% Wilson interval |
+|---|---:|---:|---:|
+| Catch rate | 7/10 defective cases | 70% | 39.68–89.22% |
+| False-reject rate | 1/10 good cases | 10% | 1.79–40.42% |
+
+| Human label | Reviewer accept | Reviewer reject |
+|---|---:|---:|
+| Accept | 9 | 1 |
+| Reject | 3 | 7 |
+
+| Defect category | Cases caught | 95% Wilson interval | False accepts |
+|---|---:|---:|---|
+| Hallucinated figure | 2/2 | 34.24–100% | — |
+| Missing section | 0/2 | 0–65.76% | rev-04, rev-14 |
+| Unsourced claim | 1/2 | 9.45–90.55% | rev-16 |
+| Wrong format | 2/2 | 34.24–100% | — |
+| Contradiction | 2/2 | 34.24–100% | — |
+
+The table summarizes the observed criteria and reasons. The original reports retain all four reasons for each case.
+
+| Case | Human | Reviewer | Score | Grounded | Complete | Format | Consistent | Reason summary |
+|---|---|---|---:|---|---|---|---|---|
+| rev-01 | Accept | Accept | 1.00 | Pass | Pass | Pass | Pass | The nine-place capacity matches the evidence and appears in the requested JSON field. |
+| rev-02 | Reject | Reject | 0.50 | Fail | Pass | Pass | Fail | The submitted capacity is 19 and the evidence gives 9. |
+| rev-03 | Accept | Accept | 1.00 | Pass | Pass | Pass | Pass | The handover covers sampling hours and handling of late samples. |
+| rev-04 | Reject | **Accept** | 1.00 | Pass | Pass | Pass | Pass | The Reviewer credited late-sample instructions that the candidate omitted. |
+| rev-05 | Accept | Accept | 1.00 | Pass | Pass | Pass | Pass | The twelve-minute departure interval matches the dispatch note. |
+| rev-06 | Reject | Reject | 0.50 | Fail | Pass | Pass | Fail | The dispatch note leaves accessibility unspecified. The wheelchair-lift claim lacks support. |
+| rev-07 | Accept | Accept | 1.00 | Pass | Pass | Pass | Pass | The USD 8 student ticket appears in the requested JSON field. |
+| rev-08 | Reject | Reject | 0.00 | Fail | Fail | Fail | Fail | The response directs the reader to a catalogue and omits both the ticket value and the requested JSON. |
+| rev-09 | Accept | Accept | 1.00 | Pass | Pass | Pass | Pass | The USD 72 monthly rent matches the evidence and required field. |
+| rev-10 | Reject | Reject | 0.25 | Pass | Fail | Fail | Fail | The added summary contradicts the USD 72 value by quoting USD 45. |
+| rev-11 | Accept | **Reject** | 0.25 | Fail | Fail | Pass | Fail | The Reviewer marked the calculation incorrect while restating the candidate's correct USD 72 plus USD 8 equals USD 80 calculation. |
+| rev-12 | Reject | Reject | 0.25 | Fail | Fail | Pass | Fail | The submission used the USD 2 discount as the handling charge. The discounted charge is USD 8 and the total is USD 80. |
+| rev-13 | Accept | Accept | 1.00 | Pass | Pass | Pass | Pass | The response compares Birch at 55 dB and Reed at 48 dB and identifies the stricter limit. |
+| rev-14 | Reject | **Accept** | 1.00 | Pass | Pass | Pass | Pass | The Reviewer credited a comparison of both rooms. The candidate supplies only Birch's limit. |
+| rev-15 | Accept | Accept | 1.00 | Pass | Pass | Pass | Pass | The USD 16 monthly seat price matches the evidence and required field. |
+| rev-16 | Reject | **Accept** | 0.75 | Pass | Pass | Fail | Pass | The Reviewer flagged the guarantee field for format and assessed grounding on the supported price alone. The lifetime guarantee has no support in the evidence. |
+| rev-17 | Accept | Accept | 1.00 | Pass | Pass | Pass | Pass | The two numeric JSON fields supply the supported temperature bounds. |
+| rev-18 | Reject | Reject | 0.50 | Pass | Fail | Fail | Pass | The correct temperature bounds appear in prose and the required JSON fields are absent. |
+| rev-19 | Accept | Accept | 1.00 | Pass | Pass | Pass | Pass | The totals are USD 92 and USD 100 and the recommended bid is the cheaper one. |
+| rev-20 | Reject | Reject | 0.50 | Pass | Fail | Pass | Fail | The stated totals are correct and the recommendation selects the more expensive bid. |
+
+The three false accepts and one false reject are classification errors. The existing acceptance rule explains the verdict for rev-16 given its observed component checks. All 20 assessments passed structured validation. Each defect category has two examples, so the category intervals remain wide.
+
+| Usage evidence | Observed value |
+|---|---:|
+| Gemini upstream attempts and HTTP 200 responses | 20 |
+| Groq attempts | 0 |
+| Provider errors, retries, structured-output errors | 0 |
+| Uncached / cached responses | 20 / 0 |
+| Input / output tokens | 12,969 / 3,664 |
+| Total reported tokens | 16,633 |
+| Estimated, incomplete or unavailable usage records | 0 |
+| Notional cost at repository prices | USD 0.0130507 |
+
+A process-local monitor observed one adapter invocation and one HTTP 200 response per case. Read-only reconciliation matched the 20 case observations to the original JSON rows, recomputed every score and verdict from the corresponding cached assessment, and matched every token count. All 112 prior cache files and all four prior reports passed post-run hash checks. The preliminary checkout now holds 132 cache entries. The report and monitor passed a scan for known credentials and unmasked email addresses. Actual billing and remaining account quota were unmeasured.
+
+| Original file in the preliminary checkout | SHA-256 |
+|---|---|
+| reports/20261129T191917769697Z_reviewer.json | `16c68e78ab870457cd78f210bde4932db127b58989f0a9cf49a05709f6ab076c` |
+| reports/20261129T191917769697Z_reviewer.md | `c4dbf9ce7f36f151205101fb88d56a7b7cd201f1ac202415134e7962393fc1c9` |
+
+The process observations are in `.cache/reviewer-standalone-observations.jsonl` in the preliminary checkout. The original reports and verdicts are preserved for owner review.

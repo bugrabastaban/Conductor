@@ -193,3 +193,9 @@
 - **Done.** The owner accepted the smoke measurement of 5/8. The calculator omission, additional report write and incorrect confidence escalation are deferred to T12, with their original failed rows preserved.
 - **Verified.** The frozen package and Reviewer dataset digests match the pinned revision. All 20 labels, four earlier reports and 112 cache entries were checked. The one-repeat Reviewer dry run estimated 40 Gemini requests and zero Groq requests. [Reviewer preflight](t11-verification.md#owner-review-of-smoke-and-standalone-reviewer-preflight)
 - **Pending.** The single authorized standalone Reviewer run awaits owner confirmation of Gemini request and token headroom. The dev and held-out baselines await authorization.
+
+### T11 live standalone Reviewer evaluation
+
+- **Done.** With owner-confirmed Gemini quota, evaluated all 20 frozen cases once at the pinned revision with Reviewer v4. The run retained three false accepts and one false reject. [Original report identifiers and case results](t11-verification.md#authorized-live-standalone-reviewer-evaluation)
+- **Verified.** Catch rate was 7/10 (70%, Wilson 95% CI 39.68–89.22%) and false-reject rate was 1/10 (10%, Wilson 95% CI 1.79–40.42%). Reconciled 20 HTTP 200 responses, 16,633 reported tokens and USD 0.0130507 notional cost in 73.422 seconds. All earlier report and cache hashes matched.
+- **Pending.** The Reviewer results await owner review. The three smoke findings and the observed classification errors are available for later analysis. Dev and held-out baseline execution remain pending authorization.
