@@ -1,10 +1,10 @@
 # T11 offline verification and owner review
 
-External content review of all 64 records passed. Dataset freeze and live execution each await explicit owner authorization. The offline suite exercises the orchestration and scoring paths. Live task success, Reviewer performance and judge agreement remain unmeasured.
+The owner froze all 64 reviewed records on November 29, 2026 and authorized one 20-case live judge calibration. Live dispatch requires separate confirmation of remaining Groq request and token quota. Smoke, Reviewer and baseline runs await separate authorization.
 
 ## Review before spending quota
 
-The [review package](t11-record-review.md) contains the reviewed records. The external review and offline readiness checks are complete. The owner can use the revision and digests below to identify exactly what would be frozen.
+The [review package](t11-record-review.md) contains the frozen records. The revision and digests below identify the approved package.
 
 | Category | Dev | Held out | Total |
 |---|---:|---:|---:|
@@ -69,9 +69,9 @@ Use three separate quota windows. Recheck both provider dashboards, token headro
 
 The three windows total **840 Gemini and 78 Groq requests** on a cold cache. These are estimates. This verification made zero provider requests. Consult the account dashboards for current remaining allowances. [Limits, token headroom and enforcement](budget.md#account-limits-and-enforcement)
 
-### Freeze candidate
+### Owner-approved freeze
 
-The candidate execution revision is `273f9731ea4d1e24e803cf261f2687afa20e4f36`. The reviewed records were committed at `c41ba148c4fcb3e7d7947467495cefe00a4a23de`. Compared with that commit, all 24 task IDs and records, 20 Reviewer records, 20 judge records, manifest and fixtures match. The loader passed the family and normalized-goal checks, including equal seed, goal, grading and fixture within each on/off pair. Reviewer labels remain 10 accept/10 reject and calibration labels remain 10 pass/10 fail. Lexical checks cannot rule out semantic overlap.
+The approved execution revision is `273f9731ea4d1e24e803cf261f2687afa20e4f36`. The reviewed records were committed at `c41ba148c4fcb3e7d7947467495cefe00a4a23de`. Compared with that commit, all 24 task IDs and records, 20 Reviewer records, 20 judge records, manifest and fixtures match. The loader passed the family and normalized-goal checks, including equal seed, goal, grading and fixture within each on/off pair. Reviewer labels remain 10 accept/10 reject and calibration labels remain 10 pass/10 fail. Lexical checks cannot rule out semantic overlap.
 
 | Identity under `eval.common.dataset_digest` | SHA-256 |
 |---|---|
@@ -83,6 +83,10 @@ The candidate execution revision is `273f9731ea4d1e24e803cf261f2687afa20e4f36`. 
 The digest sorts paths and hashes each repository-relative POSIX path, a NUL, its CRLF-to-LF normalized contents and another NUL. Independent hashing of the committed Git blobs reproduced each working-tree digest.
 
 ### First live window, only after authorization
+
+Both documented checkouts were created at the approved detached revision. Continue in the existing preliminary checkout for calibration. The clone commands below are the historical setup procedure. The baseline checkout is reserved for later authorization. Neither checkout received a copy of the credential file.
+
+The campaign uses a process-only Groq limit of **5 RPM**. Reapply it in each new evaluation shell, including later authorized windows. Groq's account limits remain 30 RPM, 1,000 RPD, 8,000 TPM and 200,000 TPD. The November 29 calibration dry run verified 40 estimated requests including retry allowance, or 8 minutes at the local ceiling. Neither number caps the actual run. The table above records the original account-ceiling estimates.
 
 Run one line at a time in Windows PowerShell 5.1, starting in the original repository with its installed Python environment. Use two fresh local checkouts of the pinned revision: one for preliminary evaluation and another for both baseline windows. The runners always use `.cache/eval-calls` relative to their checkout. `CACHE_DIR` affects the normal backend and does not redirect these evaluation runners. The commands read the original provider configuration without copying its credential file. The sibling directories must be new. Keep both for replay.
 
@@ -98,7 +102,8 @@ foreach ($dest in @($pre,$base)) { git clone --local --no-checkout -- "$repo" "$
 Set-Location -LiteralPath $pre
 $env:EVAL_MODE = 'live'
 $env:TOOLS_MODE = 'fixture'
-uv run --offline --no-project --env-file "$dotenv" "$py" -c "import os; from pathlib import Path; from eval.data import ROOT; from conductor.config.settings import Settings; from eval.common import judge_config; s=Settings(); assert ROOT==Path.cwd() and s.eval_mode=='live' and s.tools_mode=='fixture' and (s.llm_provider,s.llm_model,judge_config(s).llm_model)==('gemini','gemini-3.5-flash-lite','openai/gpt-oss-120b') and (s.gemini_rpm,s.groq_rpm,s.gemini_daily_call_budget,s.groq_daily_call_budget)==(15,30,500,1000) and s.gemini_api_key and s.groq_api_key and not os.getenv('CONDUCTOR_EVAL_ARGS'); print('Configuration verified')"; if ($LASTEXITCODE) { throw 'Stop before provider calls' }
+$env:GROQ_RPM = '5'
+uv run --offline --no-project --env-file "$dotenv" "$py" -c "import os; from pathlib import Path; from eval.data import ROOT; from conductor.config.settings import Settings; from eval.common import judge_config; s=Settings(); assert ROOT==Path.cwd() and s.eval_mode=='live' and s.tools_mode=='fixture' and (s.llm_provider,s.llm_model,judge_config(s).llm_model)==('gemini','gemini-3.5-flash-lite','openai/gpt-oss-120b') and (s.gemini_rpm,s.groq_rpm,s.gemini_daily_call_budget,s.groq_daily_call_budget)==(15,5,500,1000) and s.gemini_api_key and s.groq_api_key and not os.getenv('CONDUCTOR_EVAL_ARGS'); print('Configuration verified')"; if ($LASTEXITCODE) { throw 'Stop before provider calls' }
 ```
 
 Recheck the dry runs and headroom for this window before the next three lines. Review each generated report before advancing. Commands below use the same modules and selections as the Make targets. The uv offline flag applies to dependency resolution. The evaluation mode explicitly permits provider calls.
