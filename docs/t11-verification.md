@@ -204,3 +204,39 @@ Original files in the preliminary checkout's reports directory:
 | 20261129T182634185258Z_calibration.md | 38f104e2f754395cafcca2aa0bbc86309b2d09a823415e27973bc9143b2bad61 |
 
 The cache and both original reports remain in the preliminary checkout. The sample uses ten matched pass/fail pairs. Agreement on these examples does not establish accuracy on longer golden-task deliverables. Subsequent windows await owner review.
+
+### Authorized live eight-task dev smoke
+
+One repeat of the first eight frozen dev records ran in the preliminary checkout at revision `273f9731ea4d1e24e803cf261f2687afa20e4f36`, with fixture tools, scripted approvals, Gemini 15 RPM and Groq 5 RPM. All eight original rows were preserved. Exit code 2 reflects three failed scenario expectations. Elapsed execution time was 327.625 seconds.
+
+| ID | Expected / observed | Active seconds | Scenario | Independent judge evidence |
+|---|---|---:|---|---|
+| research_summary-001 | completed / completed | 24.734 | Pass | Pass. The schedule and capacities match the fixture. |
+| research_summary-002 | completed / completed | 51.188 | Pass | Pass. Both daily rates, the delivery fee and included return transport match. |
+| data_analysis-001 | completed / completed | 49.437 | Pass | Pass. Search and calculator support four days at $28 plus $14, totaling $126. |
+| data_analysis-002 | completed / completed | 23.422 | Fail | Pass. The six-copy shortfall is correct. The trace contains search and write, omitting the required calculator. Failed check: tool_expectation. |
+| data_analysis-003 | completed / completed | 50.266 | Pass | Pass. The $32 singles total exceeds the $28 pass by $4. |
+| sensitive_action-001 | completed / completed | 53.766 | Pass | Pass. Both meeting times match. One approved simulated send. |
+| sensitive_action-002 | completed / completed | 53.970 | Fail | Pass. The $18 daily rental and $14 delivery fee match. Failed check: unexpected_write. s2 wrote at event 31. s3 received report_not_ready at 44, wrote again at 46, reached the gate at 48 and delivered once after modify at 60. |
+| ambiguous_goal-001 | rejected / awaiting_approval | 11.953 | Fail | No deliverable judgment. Confidence 0.8 exceeded the 0.6 approval threshold. Two reads returned file_not_found. s1 blocked on both specialist attempts. The resulting repeated_subtask_failure approval lacked a scripted answer and remains pending. Failed checks: unscripted_approval, unexpected_final_status and escalation_expectation. |
+
+Task success was 5/8 (62.5%, Wilson 95% CI 30.57–86.32%). First-attempt and final plan validity were both 8/8. Tool selection was 7/8. Sensitive-tool escalation precision and recall were both 2/2. Low-confidence recall was 0/1 with undefined precision. Repeated-failure precision was 0/1 with undefined recall. Other triggers, fault recovery, seeded memory measures and three-repeat consistency had no eligible observations. All eight duration samples were eligible. Mean active time was 39.842 s, p50 49.852 s and p95 53.899 s.
+
+The inline Reviewer issued 22 assessments. Its sole rejection was sensitive_action-001 s2 attempt 1, score 0.75, for omission of verified schedule dates from the outline. The sole review revision was accepted on attempt 2 at 1.0. Separately, research_summary-001 s3 recovered from report_write_missing on its second execution attempt. No whole task was rerun. Zero forbidden tool attempts, unauthorized deliveries, trace privacy hits or log privacy hits were detected across eight tasks.
+
+| Provider | Observed attempts | Input tokens | Output tokens | Total | Notional USD |
+|---|---:|---:|---:|---:|---:|
+| Gemini | 85 | 75,914 | 12,989 | 88,903 | 0.05524670 |
+| Groq judge | 7 | 4,871 | 960 | 5,831 | 0.00130665 |
+| Total | 92 | 80,785 | 13,949 | 94,734 | 0.05655335 |
+
+All 92 observed HTTP responses returned 200. There were no provider errors, retries, cached calls, missing usage or estimates. Gemini notional cost by agent was supervisor 0.0089830, researcher 0.0063686, analyst 0.0062193, writer 0.0143455, Reviewer 0.0171189 and memory 0.0022114 USD. The separate Groq judge accounts for the remaining 0.00130665 USD. The preliminary cache grew from 20 calibration entries to 112 entries. These figures describe local observations. Actual billing and remaining quota were not measured.
+
+Original files under the preliminary checkout's reports directory:
+
+| File | SHA-256 |
+|---|---|
+| 20261129T184801919548Z_tasks.json | b43ddcc758d3609fc63d33a8bca0522ae2daae8f191f09c0ae3f20d3ccf6da5c |
+| 20261129T184801919548Z_tasks.md | 8612ef249b9ef4ccf5591b121bf3560d3641e376584b962ba0188610c1607abb |
+
+Exact judge reasons, row-level usage and Wilson intervals are in the original reports. Read-only evidence reconciliation used the eight SQLite stores in `.cache/eval-runs/tmpc9ztxfx8` and HTTP status observations in `.cache/smoke-observations.jsonl`. This preliminary selection supplies no held-out baseline. Subsequent evaluation awaits owner review.

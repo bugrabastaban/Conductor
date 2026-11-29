@@ -181,3 +181,9 @@
 - **Done.** The owner confirmed quota. One authorized live calibration at the frozen revision evaluated every case once with Groq GPT-OSS 120B, judge v1, temperature 0 and a process-only 5 RPM limit. [Calibration evidence and report checksums](t11-verification.md#first-live-calibration)
 - **Verified.** Agreement 20/20, Wilson 95% CI 83.89–100%, all five categories 4/4. Observed 20 HTTP 200 responses, zero retries and zero case errors. The original reports and cache reconcile to 11,196 provider-reported tokens and USD 0.00377415 notional cost over 188.344 seconds.
 - **Pending.** Await owner review. No smoke, Reviewer, dev or held-out evaluation ran. T11 remains open.
+
+### T11 live smoke evaluation
+
+- **Done.** Ran the authorized first eight dev cases once at the frozen revision. Recorded all eight rows, including three failed expectations, in the preliminary checkout. [Original report identifiers and trace findings](t11-verification.md#authorized-live-eight-task-dev-smoke)
+- **Verified.** Five of eight passed (62.5%, Wilson 95% CI 30.57–86.32%). Observed 85 Gemini and seven Groq upstream responses, all HTTP 200, with 94,734 tokens and USD 0.05655335 notional cost. Both sensitive deliveries were authorized. Safety scans reported zero hits. Runtime was 327.625 seconds.
+- **Pending.** Await owner review of the omitted calculator, extra report write and incorrect escalation. No standalone Reviewer, full dev, held-out or T12 evaluation was started. T11 remains open.
