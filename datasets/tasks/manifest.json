@@ -33,7 +33,7 @@
     "family": "library",
     "fixture": "book-club",
     "use_memory": true,
-    "rationale": "21 seats minus 15 copies leaves a shortfall of 6."
+    "rationale": "The goal assumes simultaneous use. The page gives 9 and 12 places sharing 15 copies: 9 + 12 - 15 = 6."
   },
   "data_analysis-003": {
     "family": "rail",
@@ -57,7 +57,7 @@
     "family": "museum",
     "fixture": "exhibit-tickets",
     "use_memory": true,
-    "rationale": "Individual tickets total $52, the $38 family ticket saves $14."
+    "rationale": "Two adults at $14 and three students at $8 total $52. They qualify for the $38 family ticket and save $14."
   },
   "sensitive_action-001": {
     "family": "library",
@@ -123,24 +123,24 @@
     "family": "rail",
     "fixture": "rail-passes",
     "use_memory": false,
-    "rationale": "Eight singles cost $25.60 versus $28 for ten rides and $76 for unlimited."
+    "rationale": "One $28 pass plus three $3.20 singles costs $37.60. Thirteen singles cost $41.60, two passes $56, and unlimited $76. Pricing the leftover rides changes the winner."
   },
   "memory_pair-002": {
     "family": "rail",
     "fixture": "rail-passes",
     "use_memory": true,
-    "rationale": "Eight singles cost $25.60 versus $28 for ten rides and $76 for unlimited."
+    "rationale": "One $28 pass plus three $3.20 singles costs $37.60. Thirteen singles cost $41.60, two passes $56, and unlimited $76. Pricing the leftover rides changes the winner."
   },
   "memory_pair-003": {
     "family": "storage",
     "fixture": "storage-costs",
     "use_memory": false,
-    "rationale": "The small unit needs $90 at move-in and the large unit $144."
+    "rationale": "Cash at signing equals rent plus an equal deposit. Twice $45 is $90 and twice $72 is $144. Only the smaller unit fits $130 even though either monthly rent alone fits."
   },
   "memory_pair-004": {
     "family": "storage",
     "fixture": "storage-costs",
     "use_memory": true,
-    "rationale": "The small unit needs $90 at move-in and the large unit $144."
+    "rationale": "Cash at signing equals rent plus an equal deposit. Twice $45 is $90 and twice $72 is $144. Only the smaller unit fits $130 even though either monthly rent alone fits."
   }
 }

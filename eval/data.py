@@ -141,9 +141,9 @@ def load(root: Path = ROOT) -> tuple[dict[str, list[GoldenTask]], dict[str, Fami
     if len(pairs) != 2 or any(
         len(group) != 2
         or {manifest[t.id].use_memory for t in group} != {True, False}
-        or group[0].goal != group[1].goal
+        or group[0].model_dump(exclude={"id"}) != group[1].model_dump(exclude={"id"})
+        or manifest[group[0].id].fixture != manifest[group[1].id].fixture
         or not group[0].memory_seed
-        or group[0].memory_seed != group[1].memory_seed
         for group in pairs.values()
     ):
         raise ValueError("Expected two matched memory on/off pairs")
