@@ -1,6 +1,6 @@
 # T11 offline verification and owner review
 
-The owner froze all 64 reviewed records on November 29, 2026 and authorized one 20-case live judge calibration. The owner confirmed remaining Groq quota and the authorized calibration completed. Smoke, Reviewer and baseline runs await separate authorization.
+The owner froze all 64 reviewed records on November 29, 2026. The live judge calibration and eight-task dev smoke are complete. The owner accepted the smoke as a preliminary measurement with three failed scenarios. The standalone Reviewer run awaits confirmation of Gemini quota. The dev and held-out baseline runs await separate authorization.
 
 ## Review before spending quota
 
@@ -84,7 +84,7 @@ The digest sorts paths and hashes each repository-relative POSIX path, a NUL, it
 
 ### First live window, only after authorization
 
-Both documented checkouts were created at the approved detached revision. Continue in the existing preliminary checkout for calibration. The clone commands below are the historical setup procedure. The baseline checkout is reserved for later authorization. Neither checkout received a copy of the credential file.
+Both documented checkouts are pinned to the approved detached revision. The existing preliminary checkout holds calibration and smoke evidence and is the location for the standalone Reviewer run. The baseline checkout is reserved for later authorization. The clone commands record the original setup.
 
 The campaign uses a process-only Groq limit of **5 RPM**. Reapply it in each new evaluation shell, including later authorized windows. Groq's account limits remain 30 RPM, 1,000 RPD, 8,000 TPM and 200,000 TPD. The November 29 calibration dry run verified 40 estimated requests including retry allowance, or 8 minutes at the local ceiling. Neither number caps the actual run. The table above records the original account-ceiling estimates.
 
@@ -240,3 +240,13 @@ Original files under the preliminary checkout's reports directory:
 | 20261129T184801919548Z_tasks.md | 8612ef249b9ef4ccf5591b121bf3560d3641e376584b962ba0188610c1607abb |
 
 Exact judge reasons, row-level usage and Wilson intervals are in the original reports. Read-only evidence reconciliation used the eight SQLite stores in `.cache/eval-runs/tmpc9ztxfx8` and HTTP status observations in `.cache/smoke-observations.jsonl`. This preliminary selection supplies no held-out baseline. Subsequent evaluation awaits owner review.
+
+### Owner review of smoke and standalone Reviewer preflight
+
+The owner accepted the observed 5/8 smoke result, including exit code 2 and all three failed rows. Deferred T12 candidates are calculator use on `data_analysis-002`, report ownership and the additional write on `sensitive_action-002`, and confidence and escalation on `ambiguous_goal-001`. The original rows and evidence remain the preliminary measurement.
+
+The standalone Reviewer preflight used the existing preliminary checkout pinned to `273f9731ea4d1e24e803cf261f2687afa20e4f36`. It matched the frozen package and Reviewer digests above, validated 20 unique cases with ten accept and ten reject labels, and matched the original four calibration and smoke report hashes. The 112 existing cache entries have a combined SHA-256 fingerprint of `17f7c184f022113fc7ded15a2c744deb96d5830446f78e109fefce6969cd7a41` over ordered filenames and file hashes.
+
+The effective settings are Gemini `gemini-3.5-flash-lite`, Reviewer v4, temperature 0, live evaluation mode, fixture tools, Gemini 15 RPM and Groq 5 RPM. The acceptance threshold is 0.75 with mandatory grounded and complete passes. The `eval.run_reviewer --repeat 1 --dry-run` command estimated 40 Gemini requests including retries and zero Groq requests. Live dispatch awaits owner confirmation of request and token headroom. The dry run consumed zero provider quota.
+
+In the separate credential-free test checkout, `make lint` passed and `make test` passed 430 backend and 50 frontend tests.

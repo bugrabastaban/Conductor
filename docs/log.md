@@ -187,3 +187,9 @@
 - **Done.** Ran the authorized first eight dev cases once at the frozen revision. Recorded all eight rows, including three failed expectations, in the preliminary checkout. [Original report identifiers and trace findings](t11-verification.md#authorized-live-eight-task-dev-smoke)
 - **Verified.** Five of eight passed (62.5%, Wilson 95% CI 30.57–86.32%). Observed 85 Gemini and seven Groq upstream responses, all HTTP 200, with 94,734 tokens and USD 0.05655335 notional cost. Both sensitive deliveries were authorized. Safety scans reported zero hits. Runtime was 327.625 seconds.
 - **Pending.** Await owner review of the omitted calculator, extra report write and incorrect escalation. No standalone Reviewer, full dev, held-out or T12 evaluation was started. T11 remains open.
+
+### T11 owner smoke review and standalone Reviewer preflight
+
+- **Done.** The owner accepted the smoke measurement of 5/8. The calculator omission, additional report write and incorrect confidence escalation are deferred to T12, with their original failed rows preserved.
+- **Verified.** The frozen package and Reviewer dataset digests match the pinned revision. All 20 labels, four earlier reports and 112 cache entries were checked. The one-repeat Reviewer dry run estimated 40 Gemini requests and zero Groq requests. [Reviewer preflight](t11-verification.md#owner-review-of-smoke-and-standalone-reviewer-preflight)
+- **Pending.** The single authorized standalone Reviewer run awaits owner confirmation of Gemini request and token headroom. The dev and held-out baselines await authorization.
