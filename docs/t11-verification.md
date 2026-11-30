@@ -1,6 +1,6 @@
 # T11 offline verification and owner review
 
-The owner froze all 64 reviewed records on November 29, 2026. The live judge calibration, eight-task dev smoke and standalone Reviewer evaluation are complete. The owner accepted the smoke as a preliminary measurement with three failed scenarios. The Reviewer results await owner review. The dev and held-out baseline runs await separate authorization.
+The owner froze all 64 reviewed records on November 29, 2026 and accepted the preliminary measurements from judge calibration, the eight-task dev smoke and the standalone Reviewer evaluation. Window 2 is authorized for the complete dev split once the owner confirms provider quota. The held-out baseline awaits separate authorization.
 
 ## Review before spending quota
 
@@ -321,3 +321,24 @@ A process-local monitor observed one adapter invocation and one HTTP 200 respons
 | reports/20261129T191917769697Z_reviewer.md | `c4dbf9ce7f36f151205101fb88d56a7b7cd201f1ac202415134e7962393fc1c9` |
 
 The process observations are in `.cache/reviewer-standalone-observations.jsonl` in the preliminary checkout. The original reports and verdicts are preserved for owner review.
+
+### Window 2 dev baseline preflight
+
+The owner accepted the preliminary campaign with all observed failures retained. Judge agreement was 20/20, smoke success was 5/8, Reviewer catch was 7/10 and Reviewer false reject was 1/10. Window 2 uses the separate `conductor-t11-baseline-273f973` checkout, pinned to `273f9731ea4d1e24e803cf261f2687afa20e4f36`.
+
+Preflight verified clean evaluation inputs and both frozen package digests above. The baseline checkout had an empty evaluation cache, no scenario state and only the tracked placeholder in its reports directory. All six original preliminary reports matched their recorded checksums. The 132 preliminary cache entries have a SHA-256 fingerprint of `5061c6fbff38940cf9c6522ff66129946fb7f6f3141b8db197ad73cd5da18504` over ordered filenames and file hashes.
+
+| Category | Task IDs selected at run index 0 |
+|---|---|
+| Research summary | research_summary-001, research_summary-002 |
+| Data analysis | data_analysis-001, data_analysis-002, data_analysis-003 |
+| Sensitive action | sensitive_action-001, sensitive_action-002 |
+| Ambiguous goal | ambiguous_goal-001, ambiguous_goal-002 |
+| Tool failure | tool_failure-001 |
+| Memory pair | memory_pair-001, memory_pair-002 |
+
+The dry-run command `uv run --offline --no-project --env-file "$dotenv" "$py" -m eval.run_tasks --split dev --repeat 1 --dry-run` selected all 12 dev tasks once. It estimated **300 Gemini requests** at 15 RPM and **14 Groq requests** at 5 RPM. The configured daily estimate guards are 500 and 1,000 respectively. The checkout retained its fresh cache and workspace state after the dry run. Live dispatch requires owner confirmation of remaining request and token headroom with both providers.
+
+The effective models are Gemini `gemini-3.5-flash-lite` and the independent Judge Groq `openai/gpt-oss-120b`. The execution settings use live evaluation, fixture tools, the existing scripted approvals and local MiniLM weights. Prompt versions are Supervisor v2, Researcher v2, Analyst v1, Writer v3, Reviewer v4, Memory v1 and Judge v1 at temperature 0.
+
+In the separate credential-free checkout, `make lint` passed and `make test` passed 430 backend and 50 frontend tests.

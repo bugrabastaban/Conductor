@@ -199,3 +199,9 @@
 - **Done.** With owner-confirmed Gemini quota, evaluated all 20 frozen cases once at the pinned revision with Reviewer v4. The run retained three false accepts and one false reject. [Original report identifiers and case results](t11-verification.md#authorized-live-standalone-reviewer-evaluation)
 - **Verified.** Catch rate was 7/10 (70%, Wilson 95% CI 39.68–89.22%) and false-reject rate was 1/10 (10%, Wilson 95% CI 1.79–40.42%). Reconciled 20 HTTP 200 responses, 16,633 reported tokens and USD 0.0130507 notional cost in 73.422 seconds. All earlier report and cache hashes matched.
 - **Pending.** The Reviewer results await owner review. The three smoke findings and the observed classification errors are available for later analysis. Dev and held-out baseline execution remain pending authorization.
+
+### T11 Window 2 dev baseline preflight
+
+- **Done.** The owner accepted the preliminary calibration, smoke and Reviewer measurements. Their six reports and 132 cache entries remain in the preliminary checkout. The baseline checkout is pinned to the approved revision with a fresh cache.
+- **Verified.** Both frozen digests matched. The full dev dry run selected 12 unique tasks at run index 0 and estimated 300 Gemini and 14 Groq requests. The dry run left the baseline checkout free of scenario state and consumed zero provider quota. [Window 2 preflight](t11-verification.md#window-2-dev-baseline-preflight)
+- **Pending.** The complete dev run awaits owner confirmation of remaining Gemini and Groq request and token quota. Held-out execution and staged aggregation await later review.
