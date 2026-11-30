@@ -205,3 +205,9 @@
 - **Done.** The owner accepted the preliminary calibration, smoke and Reviewer measurements. Their six reports and 132 cache entries remain in the preliminary checkout. The baseline checkout is pinned to the approved revision with a fresh cache.
 - **Verified.** Both frozen digests matched. The full dev dry run selected 12 unique tasks at run index 0 and estimated 300 Gemini and 14 Groq requests. The dry run left the baseline checkout free of scenario state and consumed zero provider quota. [Window 2 preflight](t11-verification.md#window-2-dev-baseline-preflight)
 - **Pending.** The complete dev run awaits owner confirmation of remaining Gemini and Groq request and token quota. Held-out execution and staged aggregation await later review.
+
+### T11 Window 2 live dev baseline
+
+- **Done.** With owner-confirmed quota, evaluated all 12 frozen dev tasks once at run index 0 in the fresh baseline checkout. The report retained all four failed scenarios. Task success was 8/12 (66.67%, Wilson 95% CI 39.06–86.19%). [Window 2 report checksums and case evidence](t11-verification.md#window-2-live-dev-baseline)
+- **Verified.** Matched all 12 task/index pairs and report provenance. Observed 141 Gemini and 12 Groq attempts with three recovered Gemini 429s, 159,484 reported tokens and USD 0.0927748 notional cost. Wall time was 557.656 seconds. Safety scans reported zero hits. Preliminary reports and cache hashes matched.
+- **Pending.** The dev baseline awaits owner review. Both ambiguous goals missed the expected escalation. Both memory runs omitted the two-pass comparison despite the enabled run retrieving its seed. Held-out execution and staged aggregation await subsequent authorization.
