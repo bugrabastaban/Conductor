@@ -1,6 +1,6 @@
 # T12-A memory evaluation and live preflight
 
-**Status.** The owner completed one v1 dev pair measurement. The v2 comparison-only sensitivity procedure awaits owner approval. The relevance threshold is 0.3. The T11 owner closure is `4391529`. The starting worktree contained only the unstaged `.env.example`, SHA-256 `50af68069b624ab7339b088bf7c81d09c032a7ae11f3b1ebc2fe4bcbe726978a`. All eight committed T11 report files matched the recorded SHA-256 values. [T11 provenance and acceptance](t11-verification.md#final-t11-baseline-and-acceptance-verification)
+**Status.** The T12-A dev phase is closed. The owner accepted the single v2 comparison-only observation on the original dev plans. The relevance threshold `memory_min_relevance` is 0.3. The T11 owner closure is `4391529`. The starting worktree contained only the unstaged `.env.example`, SHA-256 `50af68069b624ab7339b088bf7c81d09c032a7ae11f3b1ebc2fe4bcbe726978a`. All eight committed T11 report files matched the recorded SHA-256 values. [T11 provenance and acceptance](t11-verification.md#final-t11-baseline-and-acceptance-verification)
 
 ## What the experiment measures
 
@@ -142,7 +142,7 @@ $env:EVAL_MODE='replay'; $env:TOOLS_MODE='fixture'; $env:LLM_PROVIDER='gemini'; 
 uv run --offline --no-project --no-env-file "$py" -m eval.memory_sensitivity --dry-run
 ```
 
-Before any later live execution, verify the printed hashes and request key and confirm Groq request and token headroom. Budget one successful Groq response, with at most four total attempts under the existing retry policy. The original comparison consumed 1,012 input and 256 output tokens. V2 token usage and latency are unknown. The runner needs zero Gemini, embedding or Tavily requests. **Only after separate owner authorization**, the live command in that checkout is:
+The preflight budget covered one successful Groq response with up to four total attempts under the existing retry policy. The original comparison consumed 1,012 input and 256 output tokens. The runner uses zero Gemini, embedding or Tavily requests. The authorized live invocation for the recorded sensitivity observation is shown below.
 
 ```powershell
 $env:EVAL_MODE='live'; uv run --offline --no-project --env-file "$dotenv" "$py" -m eval.memory_sensitivity --live
@@ -156,6 +156,38 @@ The new cache directory `.cache/memory-sensitivity/<v2-request-key>/` must be fr
 
 The credential-free dry-run exited 0 with the v2 format digest and request key above. All 14 focused tests passed in 5.61 seconds. They reproduced the v1 key, inspected the v2 Groq payload with a mock transport, compared masked subtask and dependency contents, and verified isolated synthetic sensitivity output and refusal to reuse its cache. A merger regression rejected mixed-format inputs.
 
-In the isolated checkout, `make lint` passed Ruff and formatting on 154 files, strict mypy on 73 source files, ESLint and TypeScript. `make test` passed 444 backend tests in 109.41 seconds and 50 frontend tests in 23.06 seconds. No live sensitivity verdict was collected.
+In the isolated checkout, `make lint` passed Ruff and formatting on 154 files, strict mypy on 73 source files, ESLint and TypeScript. `make test` passed 444 backend tests in 109.41 seconds and 50 frontend tests in 23.06 seconds. These checks preceded the owner-run sensitivity observation.
 
 Before and after verification, the ordered path-and-content fingerprint for all 47 files under the original campaign's `.cache/memory-evaluation/` was `2e1bbf01830311c8580c25c8c1b532e1fb1ca7a664ea4b0cb02b0d691b22bd35`. This included all 31 cached responses, both arm databases and their workspace files. The two original report hashes also matched before and after verification.
+
+## Accepted v2 sensitivity observation and dev-phase closure
+
+On December 2, 2026, the owner accepted the single comparison-only v2 result recorded at `2026-12-02T17:24:24.349271Z`. The sensitivity checkout was pinned to `788fcd57668155cabb199d26cfa123d5b902f980` with clean evaluation inputs. The source pair traces to `f5f9c38b2c1a36cc33f78c1cb0662ef9df870979`.
+
+| Measure | Accepted result |
+|---|---|
+| Comparative Judge verdict | PASS |
+| Judge | Groq `openai/gpt-oss-120b`, temperature 0 |
+| Cached response | False |
+| Observed tokens | 996 input, 346 output, 1,342 total |
+| Notional cost | USD 0.000357 |
+| Comparison latency | 1.859 seconds |
+
+The Judge credited the memory-on plan with applying the lesson about pricing mixed bundles and single tickets for leftover rides. It judged that the plan covered the same calculations and outputs as the memory-off plan and was at least as good. This single observation supports the v2 format. General Judge accuracy and the cause of the original inconsistent reason remain undetermined.
+
+The original dev pair retains memory hit **1/1**, plan uplift **0/1**, OFF scenario **FAIL** and ON scenario **PASS**. The sensitivity PASS is a separate observation outside the original uplift denominator.
+
+### Sensitivity evidence verification
+
+Commit `716c705f53de31f0c32d77edcd7698583bc6c4e2` preserves the two sensitivity reports byte-for-byte.
+
+| Report | SHA-256 |
+|---|---|
+| [Sensitivity JSON](../reports/sensitivity/20261202T172424349271Z_memory_sensitivity.json) | `d5851606c7db3d200d91d2f0e326749f4297bf391a40d33d45a95a8a4f8d2619` |
+| [Sensitivity Markdown](../reports/sensitivity/20261202T172424349271Z_memory_sensitivity.md) | `728f084d11babfbd4e610a96635069f4b5ed608cf1f0f178d080789f60e2ae47` |
+
+Both source report hashes matched across the original campaign, the sensitivity checkout and the committed Git blobs. Hashing the pinned inputs reproduced the full frozen package digest `847d890bded9de0c846b326fe0b5978cd7ed418abefc0c15f430796ad51bd922` and task dataset digest `a9088dcc506c5842ddd4721e70cba56875ffb4ae7091e19a96bc07530b810250`. Offline reconstruction reproduced the v2 format digest and request key above from the pinned builder, original masked plans, frozen lesson and planning-request evidence.
+
+The sensitivity checkout's isolated cache contained one entry at `.cache/memory-sensitivity/<request-key>/<request-key>.json`, with SHA-256 `33428e2de7aca5be4452e1e478b0a9c128afcb2da4d2cfa15be024901fe563db`. Its verdict, reason and token counts matched the report. The pinned pricing table reproduced the notional cost. The original campaign's 47-file fingerprint matched the earlier verification, including all 31 cache entries, both arm databases and workspace files.
+
+The compatible v2 dev pair remeasurement and single final held-out split remain pending at the final execution revision under T12-D.
