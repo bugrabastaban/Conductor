@@ -13,24 +13,62 @@ from pathlib import Path
 from tempfile import mkdtemp
 from typing import Any
 
+from conductor.config.providers import make_llm_provider
 from conductor.config.settings import Settings
-from conductor.llm.base import LLMProvider
+from conductor.llm.base import LLMProvider, LLMRequest
+from conductor.llm.live import cache_key
 from conductor.trace.redaction import safe_trace
 from eval.common import (
     IndexedCalls,
     dataset_digest,
     error_code,
     git,
+    judge_config,
     preflight,
     rate,
     report,
     write_report,
 )
 from eval.data import ROOT, load
-from eval.judge import judge
+from eval.judge import Judgment, judgment_request
 from eval.run_tasks import metrics, scenario, task_dataset_paths
 
 CRITERION = ROOT / "eval/memory_uplift_v1.md"
+
+
+FORMAT = "memory_comparison_v2"
+
+
+def comparison_payload(
+    off: dict[str, Any], on: dict[str, Any], lessons: list[str], requests: list[dict[str, Any]]
+) -> dict[str, Any]:
+    return {
+        "format": FORMAT,
+        "criterion": CRITERION.read_text("utf-8"),
+        "memory_off_plan": off,
+        "memory_on_plan": on,
+        "prior_lessons": lessons,
+        "memory_on_planning_requests": requests,
+    }
+
+
+def format_identity() -> dict[str, str]:
+    layout = json.dumps(comparison_payload({}, {}, [], []), ensure_ascii=False)
+    return {
+        "comparison_format": FORMAT,
+        "comparison_format_sha256": sha256(layout.encode()).hexdigest(),
+    }
+
+
+def comparison_request(
+    cfg: Settings, off: dict[str, Any], on: dict[str, Any], lessons: list[str]
+) -> LLMRequest:
+    return judgment_request(
+        judge_config(cfg).llm_model,
+        comparison_payload(
+            off["memory"]["plan"], on["memory"]["plan"], lessons, on["memory"]["planning_requests"]
+        ),
+    )
 
 
 def summarize(pairs: list[dict[str, Any]]) -> dict[str, Any]:
@@ -76,19 +114,13 @@ async def compare(
         return {**pair, "comparison": {"error": "cached_or_replayed_condition"}}
     started = calls.clock()
     assessment: dict[str, Any]
+    config = judge_config(cfg)
+    request = comparison_request(cfg, off, on, lessons)
     try:
-        result = await judge(
-            cfg,
-            calls,
-            CRITERION.read_text("utf-8"),
-            json.dumps(b["plan"]),
-            {
-                "memory_off_plan": a["plan"],
-                "prior_lessons": lessons,
-                "memory_on_planning_requests": b["planning_requests"],
-            },
-            factory,
+        response = await calls.generate(
+            config.llm_provider, request, factory or (lambda: make_llm_provider(config))
         )
+        result = Judgment.model_validate_json(response.text)
     except Exception as exc:
         assessment = {"error": error_code(exc), "usage": calls.last_call}
     else:
@@ -106,6 +138,12 @@ async def compare(
                 "reason": safe_trace(result.reason, secrets),
                 "usage": usage,
             }
+    assessment.update(
+        format_identity(),
+        request_key=cache_key(
+            config.llm_provider, request.model_copy(update={"run_index": calls.index})
+        ),
+    )
     assessment["elapsed_ms"] = 1000 * (calls.clock() - started)
     return {**pair, "comparison": assessment}
 
@@ -167,7 +205,13 @@ def combine(dev: Path, test: Path, directory: Path = ROOT / "reports") -> Path:
                     **{
                         k: v
                         for k, v in config.items()
-                        if k not in ("comparison_prompt", "comparison_sha256")
+                        if k
+                        not in (
+                            "comparison_prompt",
+                            "comparison_sha256",
+                            "comparison_format",
+                            "comparison_format_sha256",
+                        )
                     },
                     "kind": "tasks",
                     "split": "test",
@@ -276,6 +320,7 @@ async def main() -> None:
             task_dataset_paths(),
             {
                 **selection,
+                **format_identity(),
                 "ids": [arms[v]["id"] for v in (False, True)],
                 "comparison_prompt": "memory_uplift_v1",
                 "comparison_sha256": sha256(

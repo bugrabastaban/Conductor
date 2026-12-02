@@ -14,7 +14,15 @@ from eval.common import IndexedCalls, report
 from eval.data import ROOT, load
 from eval.judge import judge
 from eval.memory_threshold import diagnostic
-from eval.run_memory import CRITERION, campaign_cache, combine, compare, main, summarize
+from eval.run_memory import (
+    CRITERION,
+    campaign_cache,
+    combine,
+    compare,
+    format_identity,
+    main,
+    summarize,
+)
 from eval.run_tasks import scenario, task_dataset_paths
 
 
@@ -57,10 +65,10 @@ def test_independent_comparison(tmp_path, verdict, hit):
     pair = asyncio.run(compare(cfg, calls, off, on, ["compare leftovers"], lambda: fake))
     (req,) = fake.requests
     data = json.loads(req.messages[-1].content)
-    assert json.loads(data["deliverable"]) == on["memory"]["plan"]
-    assert data["evidence"]["memory_off_plan"] == off["memory"]["plan"]
+    assert data["memory_on_plan"] == on["memory"]["plan"]
+    assert data["memory_off_plan"] == off["memory"]["plan"]
     assert data["criterion"] == CRITERION.read_text("utf-8")
-    assert data["evidence"]["prior_lessons"] == ["compare leftovers"]
+    assert data["prior_lessons"] == ["compare leftovers"]
     assert req.temperature == 0 and req.model == cfg.groq_model
     metrics = summarize([pair])
     assert metrics["memory_hit_rate"]["estimate"] == int(hit)
@@ -216,6 +224,7 @@ def test_combination_provenance_and_membership(tmp_path):
                 "ids": ids,
                 "split": split,
                 "repeat": 1,
+                **format_identity(),
                 "comparison_prompt": "memory_uplift_v1",
                 "comparison_sha256": sha256(
                     CRITERION.read_bytes().replace(b"\r\n", b"\n")
@@ -236,3 +245,10 @@ def test_combination_provenance_and_membership(tmp_path):
     ]
     with pytest.raises(ValueError):
         combine(files[0], files[0], directory=tmp_path)
+
+    legacy = json.loads(files[0].read_bytes())
+    del legacy["configuration"]["comparison_format"]
+    del legacy["configuration"]["comparison_format_sha256"]
+    files[0].write_text(json.dumps(legacy), "utf-8")
+    with pytest.raises(ValueError, match="Incompatible memory report"):
+        combine(*files, directory=tmp_path)

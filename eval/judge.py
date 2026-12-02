@@ -26,6 +26,20 @@ class Judgment(Schema):
         return value
 
 
+def judgment_request(model: str, payload: object) -> LLMRequest:
+    return LLMRequest(
+        model=model,
+        temperature=0,
+        response_schema=Judgment,
+        messages=[
+            Message(
+                role="system", content="Judge v1\n" + (ROOT / "eval/judge_v1.md").read_text("utf-8")
+            ),
+            Message(role="user", content=json.dumps(payload, ensure_ascii=False)),
+        ],
+    )
+
+
 async def judge(
     cfg: Settings,
     calls: LiveCalls,
@@ -35,22 +49,8 @@ async def judge(
     factory: Callable[[], LLMProvider] | None = None,
 ) -> Judgment:
     config = judge_config(cfg)
-    request = LLMRequest(
-        model=config.llm_model,
-        temperature=0,
-        response_schema=Judgment,
-        messages=[
-            Message(
-                role="system", content="Judge v1\n" + (ROOT / "eval/judge_v1.md").read_text("utf-8")
-            ),
-            Message(
-                role="user",
-                content=json.dumps(
-                    {"criterion": criterion, "deliverable": deliverable, "evidence": evidence},
-                    ensure_ascii=False,
-                ),
-            ),
-        ],
+    request = judgment_request(
+        config.llm_model, {"criterion": criterion, "deliverable": deliverable, "evidence": evidence}
     )
     response = await calls.generate(
         config.llm_provider, request, factory or (lambda: make_llm_provider(config))
