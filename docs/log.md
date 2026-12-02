@@ -229,3 +229,9 @@
 - **Done.** On December 2, 2026, the owner formally accepted the committed baseline and closed T11. The baseline records 18/24 task successes, with the underlying observations and provenance preserved. [Acceptance record](t11-verification.md#final-owner-acceptance)
 - **Open.** The six golden-task failures and four standalone Reviewer misclassifications remain valid baseline observations. The underlying issues remain unresolved, and formal memory uplift and three-repeat consistency are undefined.
 - **Next.** Await the owner's next instruction.
+
+### T12-A memory evaluation infrastructure and experimental preflight
+
+- **Done.** Added isolated memory-off/on evaluation, actual Supervisor request evidence, an independent paired-plan Judge, a dev-only local threshold diagnostic and a merger tied to the complete final held-out task report in `040a252`. Verified the T11 closure, original report hashes and both historical cache fingerprints. [Experimental protocol](t12-memory-verification.md)
+- **Verified.** The dev seed scored 0.549104 on the paired goal and 0.528049 on another rail goal. Both exceeded the current threshold of 0.3. Credential-free lint passed and the full suite passed 441 backend and 50 frontend tests. Dev and future full-split dry runs estimated 50/6 and 300/17 Gemini/Groq requests respectively. [Offline evidence](t12-memory-verification.md#offline-verification)
+- **Next.** Await owner review of the one-repeat sampling plan and live window. The available dev relevance evidence does not support a threshold change. Formal live memory uplift remains undefined.
