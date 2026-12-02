@@ -25,6 +25,7 @@ from conductor.llm.base import LLMProvider, LLMRequest, LLMResponse, StructuredO
 from conductor.llm.live import LiveCalls, ReplayMiss, RetryExhausted
 from conductor.memory.service import EXTRACT_VERSION
 from conductor.runtime import RealClock
+from conductor.schemas import Plan
 from conductor.trace.cost import charge
 from eval.data import ROOT
 
@@ -32,6 +33,7 @@ from eval.data import ROOT
 class IndexedCalls(LiveCalls):
     index: int = 0
     last_call: dict[str, Any] | None = None
+    planning_messages: list[str] | None = None
 
     async def generate(
         self,
@@ -43,6 +45,8 @@ class IndexedCalls(LiveCalls):
         prompt_preview: str | None = None,
     ) -> LLMResponse:
         self.last_call = None
+        if self.planning_messages is not None and request.response_schema is Plan:
+            self.planning_messages.extend(m.content for m in request.messages if m.role == "user")
         try:
             response = await super().generate(
                 provider,

@@ -54,3 +54,8 @@ eval-tasks:
 
 eval-reviewer:
 	uv run --offline --no-sync --no-env-file python -m eval.run_reviewer
+
+.PHONY: eval-memory
+eval-memory: export CONDUCTOR_EVAL_ARGS := $(value ARGS)
+eval-memory:
+	uv run --offline --no-sync --no-env-file python -m eval.run_memory

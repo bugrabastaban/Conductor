@@ -281,6 +281,7 @@ def test_seed_retrieval_and_run_storage_isolation(tmp_path):
     cfg = Settings(_env_file=None, eval_mode="live")
     calls = IndexedCalls(tmp_path / "cache", {"gemini": 1000})
     for i, enabled in enumerate((True, False)):
+        calls.planning_messages = []
         fake = FakeLLM([draft(sub(1), goal=task.goal, confidence=0.1)])
         row = asyncio.run(
             scenario(
@@ -298,6 +299,14 @@ def test_seed_retrieval_and_run_storage_isolation(tmp_path):
         )
         assert row["success"], row["failures"]
         assert bool(row.get("memory_hit")) is enabled
+        memory = row["memory"]
+        assert memory["enabled"] is enabled
+        assert memory["expected_seed_ids"] == [f"{task.id}-seed-0"]
+        assert memory["retrieved_ids"] == (memory["expected_seed_ids"] if enabled else [])
+        assert memory["planning_requests"] == [
+            {"past_experience": enabled, "seed_ids": memory["retrieved_ids"]}
+        ]
+        assert memory["extraction_calls"] == 0
         assert ("Ask for a venue and date." in str(fake.requests[0].messages)) is enabled
         assert fake.requests[0].run_index == i
     assert all((tmp_path / str(i) / "tasks.sqlite").is_file() for i in range(2))

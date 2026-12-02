@@ -141,6 +141,14 @@ class LogScan(logging.Handler):
         )
 
 
+def masked_plan(value: Any, secrets: Sequence[str]) -> Any:
+    if isinstance(value, dict):
+        return {key: masked_plan(item, secrets) for key, item in value.items()}
+    if isinstance(value, list):
+        return [masked_plan(item, secrets) for item in value]
+    return safe_trace(value, secrets)
+
+
 async def scenario(
     task: GoldenTask,
     family: Family,
@@ -247,6 +255,50 @@ async def scenario(
         final = tasks.get(created.id)
         assert final
         events = tasks.trace.events(created.id)
+        if calls.planning_messages is not None:
+            retrieval = [e for e in events if e.type == "memory_retrieved"]
+            retrieved = [
+                item["id"]
+                for event in retrieval
+                if isinstance(event.output, dict)
+                and isinstance(entries := event.output.get("items"), list)
+                for item in entries
+                if isinstance(item, dict) and isinstance(item.get("id"), str)
+            ]
+            requests = []
+            for message in calls.planning_messages:
+                marker = "\n<past_experience>\n"
+                block = marker in message
+                items = (
+                    json.loads(message.split(marker, 1)[1].split("\n</past_experience>", 1)[0])
+                    if block
+                    else []
+                )
+                requests.append(
+                    {
+                        "past_experience": block,
+                        "seed_ids": [
+                            seed.id
+                            for seed in seeds
+                            if {"kind": seed.kind, "text": seed.text} in items
+                        ],
+                    }
+                )
+            row["memory"] = {
+                "enabled": family.use_memory,
+                "expected_seed_ids": [s.id for s in seeds],
+                "retrieved_ids": retrieved,
+                "retrieval_events": len(retrieval),
+                "retrieval_ok": bool(retrieval) and all(e.status == "ok" for e in retrieval),
+                "relevance_scores": None,
+                "planning_requests": requests,
+                "extraction_calls": sum(
+                    e.type == "llm_call" and e.agent == "memory" for e in events
+                ),
+                "plan": masked_plan(final.plan.model_dump(mode="json"), secrets)
+                if final.plan
+                else None,
+            }
         approvals = runner.approvals.find(task_id=created.id)
         checks = [e for e in events if e.type == "plan_validated"]
         row.update(
