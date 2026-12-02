@@ -1,6 +1,6 @@
 # T11 offline verification and owner review
 
-The owner froze all 64 reviewed records on November 29, 2026 and accepted the preliminary, dev and held-out measurements with all failures retained. The official staged baseline and final verification are complete. T11 awaits final owner sign-off.
+The owner froze all 64 reviewed records on November 29, 2026 and formally accepted T11 as complete on December 2, 2026. The committed baseline preserves the observed successes, failures, limitations and undefined metrics.
 
 ## Review before spending quota
 
@@ -544,7 +544,7 @@ Process observations are in `.cache/window3-heldout-observations.jsonl` and the 
 
 ### Final T11 baseline and acceptance verification
 
-On December 2, 2026, the owner accepted Window 3 as a held-out measurement with both failures and the cache-assisted memory-on observation retained. The authorized live windows are complete. The T11 baseline artifacts and acceptance checks are ready for final owner sign-off.
+On December 2, 2026, the owner accepted Window 3 as a held-out measurement with both failures and the cache-assisted memory-on observation retained. The authorized live windows were complete before final owner acceptance.
 
 #### Frozen identity and reports
 
@@ -675,4 +675,10 @@ The native task cost distribution uses billable Gemini usage, including memory e
 - **Task and Reviewer runners.** The authorized `eval.run_tasks` split invocations and `eval.run_reviewer` run use the `make eval-tasks` and `make eval-reviewer` entry points. They produced the committed originals, with dataset and execution provenance, model and prompt identity, counts, metrics and per-case results. Both task commands retained failed rows and exited 2. The Reviewer command exited 0. The earlier smoke and calibration reports and monitored usage stay attributable to their own runs.
 - **Evaluation safeguards.** The full suite exercised fixture tools, scripted approvals, seeded storage isolation, replay and ordered calls, quota dry runs and refusal, report validation and aggregation. Report scans found no credential or raw email patterns across the official and preliminary artifacts. No provider calls or evaluation reruns occurred during final verification.
 - **Quality checks.** `make lint` exited 0. Ruff checked and verified formatting on 142 files, mypy passed on 70 source files and frontend ESLint and TypeScript passed. `make test` exited 0 with 430 backend tests in 141.30 seconds and 50 frontend tests across eight files in 32.61 seconds. Both targets ran in an isolated, credential-free checkout with the original installed Python environment and unique pytest temporary storage. Production code, tests, data and runner inputs match the reviewed revision.
-- **Scope.** The original unstaged `.env.example` remained byte-identical with SHA-256 `50af68069b624ab7339b088bf7c81d09c032a7ae11f3b1ebc2fe4bcbe726978a`. The baseline can be reviewed against T11 acceptance. Final owner sign-off remains pending.
+- **Scope.** The original unstaged `.env.example` remained byte-identical with SHA-256 `50af68069b624ab7339b088bf7c81d09c032a7ae11f3b1ebc2fe4bcbe726978a`.
+
+#### Final owner acceptance
+
+On December 2, 2026, the owner accepted the staged baseline in `962546f761c3ba2575ecc91bbdb6d2e8956e7b0c` and closed T11. Task success was 18/24 overall, 8/12 on dev and 10/12 on held-out. The six failed golden-task observations and four standalone Reviewer misclassifications were accepted as valid measurements. The behavioral issues remain open. Formal memory uplift and three-repeat consistency remain undefined.
+
+Closure relies on the completed acceptance verification above. The closure commit records the decision in documentation. No additional evaluations, live provider calls or acceptance test runs were made.

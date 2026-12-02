@@ -222,4 +222,10 @@
 
 - **Done.** The owner accepted Window 3 as a valid measurement with all failures retained. Aggregated the 12 dev and 12 held-out observations offline at `273f9731ea4d1e24e803cf261f2687afa20e4f36`. Report commit `962546f` preserves all eight official files byte-for-byte. The six preliminary originals and both checkout caches were preserved. [Baseline reports and provenance](t11-verification.md#final-t11-baseline-and-acceptance-verification)
 - **Verified.** Task success was 18/24 (75%, Wilson 95% CI 55.10–88.00%). Plan validity and ordered tool selection were both 24/24, Judge verdicts passed 22/24 and all four safety counters were zero. Reconciled 287 upstream attempts, 13 cache hits, 301,876 observed tokens and USD 0.17741805 notional cost. Live latency used 23 durations. Credential-free `make lint` passed and `make test` passed 430 backend and 50 frontend tests.
-- **Pending.** Final T11 owner acceptance. All six failed golden tasks, four Reviewer misclassifications and three preliminary smoke failures remain available for later analysis. Formal memory uplift and three-repeat consistency are undefined. [Measured failures and limitations](t11-verification.md#failed-observations)
+- **Limitations.** All six failed golden tasks, four Reviewer misclassifications and three preliminary smoke failures remain available for later analysis. Formal memory uplift and three-repeat consistency are undefined. [Measured failures and limitations](t11-verification.md#failed-observations)
+
+### T11 final owner acceptance
+
+- **Done.** On December 2, 2026, the owner formally accepted the committed baseline and closed T11. The baseline records 18/24 task successes, with the underlying observations and provenance preserved. [Acceptance record](t11-verification.md#final-owner-acceptance)
+- **Open.** The six golden-task failures and four standalone Reviewer misclassifications remain valid baseline observations. The underlying issues remain unresolved, and formal memory uplift and three-repeat consistency are undefined.
+- **Next.** Await the owner's next instruction.
