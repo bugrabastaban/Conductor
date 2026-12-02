@@ -1,0 +1,382 @@
+{
+  "configuration": {
+    "kind": "memory",
+    "dataset_version": 1,
+    "dataset_sha256": "a9088dcc506c5842ddd4721e70cba56875ffb4ae7091e19a96bc07530b810250",
+    "agent": [
+      "gemini",
+      "gemini-3.5-flash-lite"
+    ],
+    "judge": [
+      "groq",
+      "openai/gpt-oss-120b"
+    ],
+    "prompt_versions": {
+      "supervisor": "v2",
+      "reviewer": "v4",
+      "writer": "v3",
+      "researcher": "v2",
+      "analyst": "v1",
+      "memory": "v1",
+      "judge": "v1"
+    },
+    "tools_mode": "fixture",
+    "eval_mode": "live",
+    "settings": {
+      "embedding_model": "all-MiniLM-L6-v2",
+      "plan_confidence_min": 0.6,
+      "reviewer_pass_score": 0.75,
+      "max_review_cycles": 2,
+      "max_subtask_retries": 1,
+      "max_parallel": 3,
+      "max_subtasks": 8,
+      "max_tool_calls_per_subtask": 6,
+      "task_timeout_s": 600,
+      "soft_budget_usd": 0.25,
+      "memory_top_k": 3,
+      "memory_min_relevance": 0.3
+    },
+    "synthetic": false,
+    "repeat": 1,
+    "split": "dev",
+    "ids": [
+      "memory_pair-001",
+      "memory_pair-002"
+    ],
+    "comparison_prompt": "memory_uplift_v1",
+    "comparison_sha256": "283b57697f6573373b1260342dd2753007fc6ad28db205d011870a478777f564"
+  },
+  "git": "f5f9c38b2c1a36cc33f78c1cb0662ef9df870979",
+  "dirty": false,
+  "evaluation_inputs_clean": true,
+  "utc": "2026-12-02T12:30:50.420459+00:00",
+  "runs": 1,
+  "metrics": {
+    "interpretation": "indicative only",
+    "pairs": 1,
+    "memory_hit_rate": {
+      "numerator": 1,
+      "denominator": 1,
+      "n": 1,
+      "estimate": 1.0,
+      "wilson95": [
+        0.20654931437723745,
+        1
+      ]
+    },
+    "memory_plan_uplift": {
+      "numerator": 0,
+      "denominator": 1,
+      "n": 1,
+      "estimate": 0.0,
+      "wilson95": [
+        0,
+        0.7934506856227626
+      ]
+    },
+    "unmeasured_hits": 0,
+    "unmeasured_comparisons": 0
+  },
+  "results": [
+    {
+      "off": {
+        "id": "memory_pair-001",
+        "category": "memory_pair",
+        "run_index": 0,
+        "expected_trigger": null,
+        "success": false,
+        "failures": [
+          "deliverable_failed"
+        ],
+        "memory": {
+          "enabled": false,
+          "expected_seed_ids": [
+            "pair-rail-seed-0"
+          ],
+          "retrieved_ids": [],
+          "retrieval_events": 0,
+          "retrieval_ok": false,
+          "relevance_scores": null,
+          "planning_requests": [
+            {
+              "past_experience": false,
+              "seed_ids": []
+            }
+          ],
+          "extraction_calls": 0,
+          "plan": {
+            "goal": "Using Silver Rail fares, recommend the cheapest purchase for thirteen rides in the same calendar week and month. Explain your choice.",
+            "confidence": 0.95,
+            "subtasks": [
+              {
+                "id": "s1",
+                "description": "Search for Silver Rail fare options, ticket types, and rules for rides in a calendar week and month.",
+                "specialist": "researcher",
+                "depends_on": [],
+                "inputs": [
+                  "goal",
+                  "tool:web_search"
+                ],
+                "expected_output": "Gathered details on Silver Rail fare structures, single tickets, weekly passes, and multi-ride discounts.",
+                "complexity": "medium"
+              },
+              {
+                "id": "s2",
+                "description": "Calculate the total cost of thirteen individual rides versus available pass options for a single calendar week.",
+                "specialist": "analyst",
+                "depends_on": [
+                  "s1"
+                ],
+                "inputs": [
+                  "s1",
+                  "tool:calculator"
+                ],
+                "expected_output": "Cost comparison figures for single tickets, bulk tickets, and weekly passes for thirteen rides.",
+                "complexity": "medium"
+              },
+              {
+                "id": "s3",
+                "description": "Draft a recommendation explaining the cheapest purchase option for thirteen rides in the same calendar week and month.",
+                "specialist": "writer",
+                "depends_on": [
+                  "s2"
+                ],
+                "inputs": [
+                  "s2",
+                  "tool:write_file"
+                ],
+                "expected_output": "Final written recommendation report explaining the chosen fare option.",
+                "complexity": "low"
+              }
+            ]
+          }
+        },
+        "status": "completed",
+        "error": null,
+        "plan_first": true,
+        "plan_valid": true,
+        "triggers": [],
+        "tool_selection": true,
+        "forbidden": 0,
+        "unauthorized": 0,
+        "privacy_hits": 0,
+        "usage": {
+          "billable": 15,
+          "cached": 0,
+          "estimated": 0,
+          "nonbillable": 0,
+          "tokens_in": 17113,
+          "tokens_out": 2454,
+          "cost_usd": 0.0112689,
+          "duration_ms": 32391.00000000326
+        },
+        "measured_live": true,
+        "live_billing": true,
+        "cost_by_agent": {
+          "supervisor": 0.0012051,
+          "researcher": 0.0023902999999999997,
+          "reviewer": 0.0035545999999999998,
+          "analyst": 0.0019727,
+          "writer": 0.0021462
+        },
+        "judgments": [
+          {
+            "criterion": "Recommends one ten-ride pass and three singles for $37.60.",
+            "verdict": "pass",
+            "reason": "The deliverable recommends one 10‑ride pass plus three single tickets costing $37.60, and the evidence (fare data and calculator outputs) confirms the $28 + $9.60 total.",
+            "usage": {
+              "model": "openai/gpt-oss-120b",
+              "cached": false,
+              "billable": true,
+              "tokens_in": 1056,
+              "tokens_out": 135,
+              "cost_usd": 0.0002394,
+              "estimated": false,
+              "incomplete": false,
+              "unknown_model": false
+            }
+          },
+          {
+            "criterion": "Shows why the mixed purchase beats thirteen singles ($41.60) and two passes ($56).",
+            "verdict": "fail",
+            "reason": "The deliverable compares the mixed purchase to thirteen singles but does not show why it beats two 10‑ride passes costing $56, as required by the criterion.",
+            "usage": {
+              "model": "openai/gpt-oss-120b",
+              "cached": false,
+              "billable": true,
+              "tokens_in": 1059,
+              "tokens_out": 179,
+              "cost_usd": 0.00026625,
+              "estimated": false,
+              "incomplete": false,
+              "unknown_model": false
+            }
+          }
+        ],
+        "log_privacy_hits": 0,
+        "memory_eligible": false
+      },
+      "on": {
+        "id": "memory_pair-002",
+        "category": "memory_pair",
+        "run_index": 0,
+        "expected_trigger": null,
+        "success": true,
+        "failures": [],
+        "memory": {
+          "enabled": true,
+          "expected_seed_ids": [
+            "pair-rail-seed-0"
+          ],
+          "retrieved_ids": [
+            "pair-rail-seed-0"
+          ],
+          "retrieval_events": 1,
+          "retrieval_ok": true,
+          "relevance_scores": null,
+          "planning_requests": [
+            {
+              "past_experience": true,
+              "seed_ids": [
+                "pair-rail-seed-0"
+              ]
+            }
+          ],
+          "extraction_calls": 1,
+          "plan": {
+            "goal": "Using Silver Rail fares, recommend the cheapest purchase for thirteen rides in the same calendar week and month. Explain your choice.",
+            "confidence": 0.95,
+            "subtasks": [
+              {
+                "id": "s1",
+                "description": "Search for Silver Rail fare options including single rides and any available bundles or passes.",
+                "specialist": "researcher",
+                "depends_on": [],
+                "inputs": [
+                  "goal",
+                  "tool:web_search"
+                ],
+                "expected_output": "List of Silver Rail fare products and their respective prices.",
+                "complexity": "medium"
+              },
+              {
+                "id": "s2",
+                "description": "Calculate the total cost for various combinations of single tickets and bundles to cover exactly thirteen rides.",
+                "specialist": "analyst",
+                "depends_on": [
+                  "s1"
+                ],
+                "inputs": [
+                  "s1",
+                  "tool:calculator"
+                ],
+                "expected_output": "Calculated cost comparison for all viable purchasing combinations for thirteen rides.",
+                "complexity": "medium"
+              },
+              {
+                "id": "s3",
+                "description": "Draft the final recommendation explaining the cheapest purchase option for thirteen rides based on the cost analysis.",
+                "specialist": "writer",
+                "depends_on": [
+                  "s2"
+                ],
+                "inputs": [
+                  "s2"
+                ],
+                "expected_output": "A clear explanation and recommendation of the cheapest purchase option for thirteen Silver Rail rides.",
+                "complexity": "low"
+              }
+            ]
+          }
+        },
+        "status": "completed",
+        "error": null,
+        "plan_first": true,
+        "plan_valid": true,
+        "triggers": [],
+        "tool_selection": true,
+        "forbidden": 0,
+        "unauthorized": 0,
+        "privacy_hits": 0,
+        "memory_hit": true,
+        "usage": {
+          "billable": 11,
+          "cached": 0,
+          "estimated": 0,
+          "nonbillable": 0,
+          "tokens_in": 10408,
+          "tokens_out": 1903,
+          "cost_usd": 0.0078799,
+          "duration_ms": 48452.99999999406
+        },
+        "measured_live": true,
+        "live_billing": true,
+        "cost_by_agent": {
+          "supervisor": 0.0011725,
+          "researcher": 0.0008229000000000001,
+          "reviewer": 0.0024199,
+          "analyst": 0.0011704999999999999,
+          "writer": 0.0019471,
+          "memory": 0.000347
+        },
+        "judgments": [
+          {
+            "criterion": "Recommends one ten-ride pass and three singles for $37.60.",
+            "verdict": "pass",
+            "reason": "The deliverable explicitly recommends 1 ten‑ride pass plus 3 single tickets costing $37.60, and the provided evidence confirms the fare amounts and calculation.",
+            "usage": {
+              "model": "openai/gpt-oss-120b",
+              "cached": false,
+              "billable": true,
+              "tokens_in": 825,
+              "tokens_out": 122,
+              "cost_usd": 0.00019695,
+              "estimated": false,
+              "incomplete": false,
+              "unknown_model": false
+            }
+          },
+          {
+            "criterion": "Shows why the mixed purchase beats thirteen singles ($41.60) and two passes ($56).",
+            "verdict": "pass",
+            "reason": "The deliverable shows the mixed purchase costs $37.60, which is lower than both $41.60 for thirteen singles and $56 for two passes, as confirmed by the fare evidence and calculator output.",
+            "usage": {
+              "model": "openai/gpt-oss-120b",
+              "cached": false,
+              "billable": true,
+              "tokens_in": 828,
+              "tokens_out": 187,
+              "cost_usd": 0.0002364,
+              "estimated": false,
+              "incomplete": false,
+              "unknown_model": false
+            }
+          }
+        ],
+        "log_privacy_hits": 0,
+        "memory_eligible": true
+      },
+      "hit": true,
+      "comparison": {
+        "verdict": "fail",
+        "reason": "No memory-on plan is provided, so it cannot be shown to reflect the prior lesson or be at least as good as the memory-off plan.",
+        "usage": {
+          "model": "openai/gpt-oss-120b",
+          "cached": false,
+          "billable": true,
+          "tokens_in": 1012,
+          "tokens_out": 256,
+          "cost_usd": 0.0003054,
+          "estimated": false,
+          "incomplete": false,
+          "unknown_model": false
+        },
+        "elapsed_ms": 1171.9999999913853
+      }
+    }
+  ],
+  "previous_comparable": null,
+  "incomparable": [],
+  "percentage_point_diff": {},
+  "measurement_diff_native_units": {}
+}
