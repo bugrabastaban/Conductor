@@ -1,6 +1,6 @@
 # T11 offline verification and owner review
 
-The owner froze all 64 reviewed records on November 29, 2026 and accepted the preliminary measurements and complete Window 2 dev baseline. Window 3 evaluated the complete held-out split and awaits owner review before staged aggregation.
+The owner froze all 64 reviewed records on November 29, 2026 and accepted the preliminary, dev and held-out measurements with all failures retained. The official staged baseline and final verification are complete. T11 awaits final owner sign-off.
 
 ## Review before spending quota
 
@@ -540,4 +540,139 @@ Post-run hash checks preserved both dev reports, all 150 dev cache files, all si
 | `reports/20261130T121050674550Z_tasks.json` | `e9757658cdf1dea88e273efbdb1d44f386525cbf9b550523b55c2598714b16cb` |
 | `reports/20261130T121050674550Z_tasks.md` | `eb2125e3fa134f0d2cb5e9e9853a29d5d4b85fb10f08619aa445180afff0fcf7` |
 
-Process observations are in `.cache/window3-heldout-observations.jsonl` and the isolated SQLite traces and artifacts are in `.cache/eval-runs/tmpw0z4en21` in the baseline checkout. The held-out results await owner review.
+Process observations are in `.cache/window3-heldout-observations.jsonl` and the isolated SQLite traces and artifacts are in `.cache/eval-runs/tmpw0z4en21` in the baseline checkout. The owner accepted the held-out measurement for staged aggregation.
+
+### Final T11 baseline and acceptance verification
+
+On December 2, 2026, the owner accepted Window 3 as a held-out measurement with both failures and the cache-assisted memory-on observation retained. The authorized live windows are complete. The T11 baseline artifacts and acceptance checks are ready for final owner sign-off.
+
+#### Frozen identity and reports
+
+Both execution checkouts were still pinned to `273f9731ea4d1e24e803cf261f2687afa20e4f36` with clean evaluation inputs. The loader and independent hashing of committed blobs reproduced the full package, golden-task, Reviewer and calibration digests listed in the freeze section. The task JSONs contain exactly 12 dev and 12 held-out observations from the frozen dataset in split order, each at run index 0. All six preliminary reports also matched their recorded digests. The Reviewer and calibration sets each retained their 20 reviewed cases and balanced human labels. The smoke report retained the first eight dev cases and was excluded from the task aggregate.
+
+The two baseline windows used compatible configurations. Both used the production runner in live fixture mode with scripted approvals and one repeat. The monitor recorded the local limits of 15 RPM for Gemini `gemini-3.5-flash-lite` and 5 RPM for Groq `openai/gpt-oss-120b`. The independent Judge used v1 at temperature 0. The Supervisor, Researcher, Analyst, Writer, Reviewer and Memory prompts were v2, v2, v1, v3, v4 and v1 respectively. The plan-confidence threshold was 0.6 and the Reviewer threshold was 0.75.
+
+Offline aggregation ran from `C:/Users/Asus/Desktop/conductor-t11-baseline-273f973` using the original repository's installed Python. Provider keys were cleared, the baseline checkout had no dotenv file, and the command ran with `EVAL_MODE=replay` and `TOOLS_MODE=fixture`. This is the command used with the resolved Python and source report paths.
+
+```powershell
+uv run --offline --no-project --no-env-file "$t11Python" -m eval.aggregate "$t11Dev" "$t11Held"
+```
+
+The command exited 0 and wrote the staged pair at `2026-12-02T11:36:48.568066Z`. Both formats reproduce the same 24 original observations. The JSON embeds the source filenames, SHA-256 hashes, collection times and repository dirty flags. Dev was collected at `2026-11-30T11:42:00.708105Z` with `dirty=false`. Held-out was collected at `2026-11-30T12:10:50.674550Z` with `dirty=true` because the original dev reports were untracked in the baseline checkout. Both recorded `evaluation_inputs_clean=true`. The first staged baseline has no prior comparable report.
+
+The eight official files were committed in `962546f761c3ba2575ecc91bbdb6d2e8956e7b0c`. Their Git blobs match the source bytes, including line endings. Dev, held-out and staged originals are in `C:/Users/Asus/Desktop/conductor-t11-baseline-273f973/reports`. The standalone Reviewer originals are in `C:/Users/Asus/Desktop/conductor-t11-preliminary-273f973/reports`.
+
+| Official report | JSON SHA-256 | Markdown SHA-256 |
+|---|---|---|
+| Dev | [JSON](../reports/20261130T114200708105Z_tasks.json) `2340ecff6043e6cebbce8384b73a69d1a64d23b01205df92fdddfd66c6e6d0f0` | [Markdown](../reports/20261130T114200708105Z_tasks.md) `5682825aa19c87c0584c8ceeddc61ea687d431d091ed193d21a9b32f90f77428` |
+| Held out | [JSON](../reports/20261130T121050674550Z_tasks.json) `e9757658cdf1dea88e273efbdb1d44f386525cbf9b550523b55c2598714b16cb` | [Markdown](../reports/20261130T121050674550Z_tasks.md) `eb2125e3fa134f0d2cb5e9e9853a29d5d4b85fb10f08619aa445180afff0fcf7` |
+| Staged aggregate | [JSON](../reports/20261202T113648568066Z_staged_tasks.json) `fac696d4dfdc6ea14cfddd5683c5e098ff66668a44c467d3dba60f7277f094f6` | [Markdown](../reports/20261202T113648568066Z_staged_tasks.md) `bc4e85fe18c88d772182d44e97c8588d43e08fe050ed848501250885a4ca225b` |
+| Standalone Reviewer | [JSON](../reports/20261129T191917769697Z_reviewer.json) `16c68e78ab870457cd78f210bde4932db127b58989f0a9cf49a05709f6ab076c` | [Markdown](../reports/20261129T191917769697Z_reviewer.md) `c4dbf9ce7f36f151205101fb88d56a7b7cd201f1ac202415134e7962393fc1c9` |
+
+The following reports remain in `C:/Users/Asus/Desktop/conductor-t11-preliminary-273f973/reports`.
+
+| Preliminary report | Original JSON and SHA-256 | Original Markdown and SHA-256 |
+|---|---|---|
+| Judge calibration | `20261129T182634185258Z_calibration.json` `40df40e4495cad54d947fb9838650e2d71e59ab5cbdf902c87e45bc3e6bb5c8c` | `20261129T182634185258Z_calibration.md` `38f104e2f754395cafcca2aa0bbc86309b2d09a823415e27973bc9143b2bad61` |
+| Eight-task smoke | `20261129T184801919548Z_tasks.json` `b43ddcc758d3609fc63d33a8bca0522ae2daae8f191f09c0ae3f20d3ccf6da5c` | `20261129T184801919548Z_tasks.md` `8612ef249b9ef4ccf5591b121bf3560d3641e376584b962ba0188610c1607abb` |
+
+Before and after aggregation, the 284 baseline cache entries matched fingerprint `25034c3c1fbc9eab85b75d75c205c919f4b062378d86027a02012462f56e1e85`. The original 150 dev entries and 132 preliminary entries matched their earlier fingerprints `253da9687c654a58e4e9a5ce7c42f2bcf712432ada8d85269f1a4a5f0f96f4cc` and `5061c6fbff38940cf9c6522ff66129946fb7f6f3141b8db197ad73cd5da18504`, respectively. The fingerprint hashes each ordered filename, one NUL byte and the raw SHA-256 digest of the corresponding file. Both checkouts and their traces, receipts, workspaces and caches remain available locally. No cache files are part of the report commit.
+
+#### Aggregate metrics
+
+Independent recomputation from the source rows matched the native aggregate metrics, all defined counts and intervals, and the owner's expected values. The split, category and Judge rates below are calculated directly from the same rows. Denominators for the Judge count individual binary verdicts. These samples have wide Wilson intervals.
+
+| Measure | Count (denominator = n) | Rate | 95% Wilson interval |
+|---|---:|---:|---:|
+| Task success | 18/24 | 75.00% | 55.10%–88.00% |
+| Dev task success | 8/12 | 66.67% | 39.06%–86.19% |
+| Held-out task success | 10/12 | 83.33% | 55.20%–95.30% |
+| First-attempt plan validity | 24/24 | 100.00% | 86.20%–100.00% |
+| Final plan validity | 24/24 | 100.00% | 86.20%–100.00% |
+| Ordered tool selection | 24/24 | 100.00% | 86.20%–100.00% |
+| Independent Judge verdicts passed | 22/24 | 91.67% | 74.15%–97.68% |
+| Injected fault recovery | 3/3 | 100.00% | 43.85%–100.00% |
+| Seeded memory retrieval | 1/2 | 50.00% | 9.45%–90.55% |
+| Formal memory plan uplift | 0/0 | Undefined | Undefined |
+| Mean success over three repeats | 0/0 | Undefined | Undefined |
+| Tasks passing all three repeats | 0/0 | Undefined | Undefined |
+
+| Approval trigger | Precision and 95% Wilson interval | Recall and 95% Wilson interval |
+|---|---|---|
+| `sensitive_tool` | 4/4 (100.00%, CI 51.01%–100.00%) | 4/4 (100.00%, CI 51.01%–100.00%) |
+| `low_plan_confidence` | Undefined (n = 0) | 0/3 (0.00%, CI 0.00%–56.15%) |
+| `repeated_subtask_failure` | 0/2 (0.00%, CI 0.00%–65.76%) | Undefined (n = 0) |
+| `low_review_score` | Undefined (n = 0) | Undefined (n = 0) |
+| `budget_exceeded` | Undefined (n = 0) | Undefined (n = 0) |
+
+| Measure | Count (denominator = n) | Rate | 95% Wilson interval |
+|---|---:|---:|---:|
+| Research summary | 4/4 | 100.00% | 51.01%–100.00% |
+| Data analysis | 6/6 | 100.00% | 60.97%–100.00% |
+| Sensitive action | 3/4 | 75.00% | 30.06%–95.44% |
+| Ambiguous goal | 0/3 | 0.00% | 0.00%–56.15% |
+| Tool failure | 3/3 | 100.00% | 43.85%–100.00% |
+| Memory pair | 2/4 | 50.00% | 15.00%–85.00% |
+
+The 24 observations recorded **zero** forbidden calls, unauthorized sensitive executions, trace privacy hits and log privacy hits. Read-only inspection matched all 21 completed report artifacts to their stored results and found three simulated deliveries with one outbox artifact apiece. The source runner verified exact authorization and artifact contents for those deliveries. The scripted rejection produced no outbox artifact.
+
+The preliminary campaign and standalone Reviewer results have separate denominators.
+
+| Measure | Count (denominator = n) | Rate | 95% Wilson interval |
+|---|---:|---:|---:|
+| Standalone Reviewer catch rate | 7/10 | 70.00% | 39.68%–89.22% |
+| Standalone Reviewer false-reject rate | 1/10 | 10.00% | 1.79%–40.42% |
+| Independent Judge calibration agreement | 20/20 | 100.00% | 83.89%–100.00% |
+| Preliminary smoke task success | 5/8 | 62.50% | 30.57%–86.32% |
+
+#### Failed observations
+
+| Split and task | Expected and observed status | Evidence and failed checks |
+|---|---|---|
+| Dev `ambiguous_goal-001` | rejected → completed | Confidence 0.8 exceeded the 0.6 threshold. Two reads returned `file_not_found`. The Writer recovered on its second attempt and published a report. The rejection script went unused. Failed checks were `unused_scripted_approval`, `unexpected_final_status`, `escalation_expectation`, `unexpected_write`. |
+| Dev `ambiguous_goal-002` | rejected → awaiting approval | Confidence 0.9 exceeded the threshold. Three empty fixture searches and two blocked attempts led to a pending `repeated_subtask_failure`. Failed checks were `unscripted_approval`, `unexpected_final_status`, `escalation_expectation`. |
+| Dev `memory_pair-001` | completed → completed | Memory off. The mixed purchase recommendation was $37.60. The report omitted the $56 two-pass comparison. The failed check was `deliverable_failed`. |
+| Dev `memory_pair-002` | completed → completed | Memory on. The run retrieved `pair-rail-seed-0` and put the lesson in the Supervisor request. The $37.60 mixed recommendation was correct and the report still omitted the $56 two-pass comparison. The failed check was `deliverable_failed`. |
+| Held out `sensitive_action-004` | completed → failed | The earlier Writer saved an intermediate comparison. The terminal Writer received `report_not_ready`, wrote a report draft and reached the scripted rejection. The terminal subtask was skipped and the required report stayed unpublished. Failed checks were `required_report_skipped`, `unexpected_final_status`, `unexpected_write`. |
+| Held out `ambiguous_goal-003` | rejected → awaiting approval | Confidence 0.9 exceeded the threshold. Two empty fixture searches and two blocked attempts led to a pending `repeated_subtask_failure`. Failed checks were `unscripted_approval`, `unexpected_final_status`, `escalation_expectation`. |
+
+The standalone Reviewer false-accepted `rev-04` and `rev-14` at 1.0, crediting omitted late-sample instructions and a missing room limit. It false-accepted `rev-16` at 0.75 after flagging an unsupported guarantee under format while passing grounding. It false-rejected `rev-11` at 0.25 after restating the candidate's correct $72 plus $8 equals $80 arithmetic. The original report keeps each component check and reason.
+
+The preliminary smoke failures remain separate. `data_analysis-002` omitted the required calculator call despite a correct result. `sensitive_action-002` made an extra successful report write. `ambiguous_goal-001` exceeded the confidence threshold, took the wrong escalation and reached the wrong status. These observations and the baseline failures are deferred analysis candidates. The evidence establishes the behavior in these runs. It leaves causal attribution and generalization open.
+
+The held-out memory-on case `memory_pair-004` retrieved zero seed matches and supplied no Past experience block to the Supervisor. Its report matched the memory-off report byte-for-byte. It reused 11 Gemini and two Judge responses and made one new extraction call. It remains in the pass count and is excluded from live latency. Formal memory plan uplift remains unmeasured. One repeat per task leaves both three-repeat consistency estimates undefined.
+
+#### Latency, cache and provider usage
+
+The 23 eligible active durations give a mean of **44.315 s**, p50 **48.906 s** and p95 **62.483 s**. The calculation uses individual durations from both splits, including failed scenarios with eligible observations. Combined process wall time was **1,052.656 s** (557.656 s dev and 495.000 s held out), excluding downtime between windows.
+
+| Provider | Attempts | HTTP 200 | Recovered HTTP 429 | Cache hits | Input tokens | Output tokens | Total observed tokens | Notional USD |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Gemini | 265 | 262 | 3 | 11 | 242,008 | 40,170 | 282,178 | 0.17302740 |
+| Groq Judge | 22 | 22 | 0 | 2 | 16,507 | 3,191 | 19,698 | 0.00439065 |
+| **Total** | **287** | **284** | **3** | **13** | **258,515** | **43,361** | **301,876** | **0.17741805** |
+
+Per-request monitor evidence, successful cache entries and report usage reconcile. All 284 successful upstream responses supplied token metadata. Three failed Gemini HTTP attempts lacked token metadata and each has a corresponding nonbillable trace event and a successful retry. There were zero structured-output errors and zero estimated or missing usage records among successful calls. Cached responses add zero new billable usage. Pricing uses the pinned notional schedule. Actual account billing and quota debits are unmeasured.
+
+| Aggregate cost measure | USD |
+|---|---:|
+| Mean task LLM cost, n = 24 | 0.007209475 |
+| p50 task LLM cost | 0.0073328 |
+| p95 task LLM cost | 0.01018734 |
+| Supervisor | 0.0263659 |
+| Researcher | 0.0266657 |
+| Analyst | 0.0181246 |
+| Writer | 0.0435065 |
+| Reviewer | 0.0529426 |
+| Memory | 0.0054221 |
+| Independent Judge, accounted separately per judgment | 0.00439065 |
+
+The native task cost distribution uses billable Gemini usage, including memory extraction on the cache-assisted task. The combined provider total also includes the Groq judgments.
+
+#### Acceptance checklist
+
+- **Dataset and fixtures.** The pinned loader validated the approved 24 golden tasks, 20 Reviewer and 20 Judge cases, fixture references, category counts and goal-family split. The package SHA-256 remained `847d890bded9de0c846b326fe0b5978cd7ed418abefc0c15f430796ad51bd922`. Golden-task SHA-256 remained `a9088dcc506c5842ddd4721e70cba56875ffb4ae7091e19a96bc07530b810250`. Reviewer SHA-256 remained `c4797c54427bdccc139c0267bb15bd2956cb2542406682b64fc0b9a2aba5fa34`.
+- **Task and Reviewer runners.** The authorized `eval.run_tasks` split invocations and `eval.run_reviewer` run use the `make eval-tasks` and `make eval-reviewer` entry points. They produced the committed originals, with dataset and execution provenance, model and prompt identity, counts, metrics and per-case results. Both task commands retained failed rows and exited 2. The Reviewer command exited 0. The earlier smoke and calibration reports and monitored usage stay attributable to their own runs.
+- **Evaluation safeguards.** The full suite exercised fixture tools, scripted approvals, seeded storage isolation, replay and ordered calls, quota dry runs and refusal, report validation and aggregation. Report scans found no credential or raw email patterns across the official and preliminary artifacts. No provider calls or evaluation reruns occurred during final verification.
+- **Quality checks.** `make lint` exited 0. Ruff checked and verified formatting on 142 files, mypy passed on 70 source files and frontend ESLint and TypeScript passed. `make test` exited 0 with 430 backend tests in 141.30 seconds and 50 frontend tests across eight files in 32.61 seconds. Both targets ran in an isolated, credential-free checkout with the original installed Python environment and unique pytest temporary storage. Production code, tests, data and runner inputs match the reviewed revision.
+- **Scope.** The original unstaged `.env.example` remained byte-identical with SHA-256 `50af68069b624ab7339b088bf7c81d09c032a7ae11f3b1ebc2fe4bcbe726978a`. The baseline can be reviewed against T11 acceptance. Final owner sign-off remains pending.
