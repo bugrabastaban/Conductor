@@ -1,10 +1,13 @@
 from collections import Counter
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from conductor.agents import REVIEWER_PROMPT_VERSION
 from conductor.agents.reviewer import assess
 from conductor.config.providers import make_llm_provider
 from conductor.config.settings import Settings
+from conductor.llm.base import LLMProvider
 from conductor.trace.redaction import safe_trace
 from eval.common import IndexedCalls, arguments, error_code, judge_config, preflight, rate, report
 from eval.data import ROOT, Calibration, ReviewerCase, records
@@ -28,14 +31,7 @@ def classification(rows: list[dict[str, Any]], review: bool) -> dict[str, Any]:
     return result
 
 
-async def run(review: bool) -> None:
-    args = arguments()
-    cfg = Settings()
-    secrets = [
-        v.get_secret_value()
-        for v in (cfg.gemini_api_key, cfg.groq_api_key, cfg.tavily_api_key)
-        if v
-    ]
+def case_records(review: bool) -> tuple[Path, list[ReviewerCase | Calibration]]:
     path = ROOT / ("datasets/reviewer/cases.jsonl" if review else "eval/judge_calibration.jsonl")
     cases: list[ReviewerCase | Calibration] = (
         [*records(path, ReviewerCase)] if review else [*records(path, Calibration)]
@@ -46,6 +42,65 @@ async def run(review: bool) -> None:
         or sorted(Counter(c.label for c in cases).values()) != [10, 10]
     ):
         raise ValueError("Expected 20 unique balanced cases")
+    return path, cases
+
+
+async def evaluate_case(
+    cfg: Settings,
+    calls: IndexedCalls,
+    case: ReviewerCase | Calibration,
+    factory: Callable[[], LLMProvider] | None = None,
+) -> dict[str, Any]:
+    secrets = [
+        v.get_secret_value()
+        for v in (cfg.gemini_api_key, cfg.groq_api_key, cfg.tavily_api_key)
+        if v
+    ]
+    calls.last_call = None
+    row: dict[str, Any] = {"id": case.id, "label": case.label, "run_index": calls.index}
+    try:
+        if isinstance(case, ReviewerCase):
+            assessment = await assess(
+                cfg,
+                calls,
+                factory or (lambda: make_llm_provider(cfg)),
+                {
+                    "assignment": case.expected_output,
+                    "expected_output": case.expected_output,
+                    "candidate": {
+                        "output": case.output,
+                        "sources": [],
+                        "notes": "",
+                        "tool_calls_used": 0,
+                    },
+                    "current_observations": case.evidence,
+                    "requirements": {
+                        "verified_report": False,
+                        "authorized_simulated_delivery": False,
+                    },
+                },
+                lambda _: None,
+                prompt_version=REVIEWER_PROMPT_VERSION,
+            )
+            row.update(
+                prediction=assessment.verdict,
+                reasons=safe_trace(assessment.criteria.model_dump(), secrets),
+            )
+        else:
+            judgment = await judge(
+                cfg, calls, case.criterion, case.deliverable, case.evidence, factory
+            )
+            row.update(prediction=judgment.verdict, reason=safe_trace(judgment.reason, secrets))
+    except Exception as exc:
+        row["error"] = error_code(exc)
+    row["usage"] = calls.last_call
+    return row
+
+
+async def run(review: bool) -> None:
+    args = arguments()
+    cfg = Settings()
+    path, cases = case_records(review)
     cases = cases[: args.limit]
     active = cfg if review else judge_config(cfg)
     if not preflight(
@@ -57,46 +112,7 @@ async def run(review: bool) -> None:
     for i in range(args.repeat):
         calls.index = i
         for case in cases:
-            row: dict[str, Any] = {"id": case.id, "label": case.label, "run_index": i}
-            try:
-                if isinstance(case, ReviewerCase):
-                    assessment = await assess(
-                        cfg,
-                        calls,
-                        lambda: make_llm_provider(cfg),
-                        {
-                            "assignment": case.expected_output,
-                            "expected_output": case.expected_output,
-                            "candidate": {
-                                "output": case.output,
-                                "sources": [],
-                                "notes": "",
-                                "tool_calls_used": 0,
-                            },
-                            "current_observations": case.evidence,
-                            "requirements": {
-                                "verified_report": False,
-                                "authorized_simulated_delivery": False,
-                            },
-                        },
-                        lambda _: None,
-                        prompt_version=REVIEWER_PROMPT_VERSION,
-                    )
-                    row.update(
-                        prediction=assessment.verdict,
-                        reasons=safe_trace(assessment.criteria.model_dump(), secrets),
-                    )
-                else:
-                    judgment = await judge(
-                        cfg, calls, case.criterion, case.deliverable, case.evidence
-                    )
-                    row.update(
-                        prediction=judgment.verdict, reason=safe_trace(judgment.reason, secrets)
-                    )
-            except Exception as exc:
-                row["error"] = error_code(exc)
-            row["usage"] = calls.last_call
-            rows.append(row)
+            rows.append(await evaluate_case(cfg, calls, case))
     print(
         report(
             "reviewer" if review else "calibration",

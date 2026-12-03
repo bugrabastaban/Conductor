@@ -160,6 +160,7 @@ async def scenario(
     factory: Callable[[], LLMProvider] | None = None,
     judge_factory: Callable[[], LLMProvider] | None = None,
     embedding: EmbeddingProvider | None = None,
+    observe_comparison: bool = False,
 ) -> dict[str, Any]:
     root.mkdir(parents=True, exist_ok=False)
     (root / "workspace").mkdir()
@@ -430,6 +431,29 @@ async def scenario(
             if e.meta.get("billable") is True:
                 costs[e.agent or "unattributed"] += e.cost_usd
         row["cost_by_agent"] = dict(costs)
+        if observe_comparison:
+            usage_by_agent: dict[str, Counter[str]] = defaultdict(Counter)
+            for event in llm:
+                tally = usage_by_agent[event.agent or "unattributed"]
+                tally["cached"] += int(event.meta.get("cached") is True)
+                if event.meta.get("billable") is True:
+                    tally.update(
+                        tokens_in=event.tokens_in,
+                        tokens_out=event.tokens_out,
+                        billable=1,
+                        estimated=int(event.meta.get("tokens_estimated") is True),
+                        incomplete=int(event.meta.get("usage_incomplete") is True),
+                    )
+            row["usage_by_agent"] = {
+                agent: {**tally, "cost_usd": costs.get(agent, 0.0)}
+                for agent, tally in usage_by_agent.items()
+            }
+            row["inline_reviews"] = [
+                {"verdict": event.meta["verdict"], "score": event.meta["score"]}
+                for event in events
+                if event.type == "review" and event.name == "review"
+            ]
+            row["review_revisions"] = sum(outcome.review_cycles for outcome in outcomes.values())
         if any(e.name == "replay_cache_miss" for e in events) and "replay_cache_miss" not in errors:
             errors.append("replay_cache_miss")
         if final.status == "completed":
@@ -440,6 +464,9 @@ async def scenario(
                 or artifact.read_bytes() != final.result.encode()
             ):
                 errors.append("report_integrity")
+        if observe_comparison:
+            row["deterministic_success"] = not errors
+        if final.status == "completed":
             evidence = [
                 {
                     "tool": e.name,
@@ -480,6 +507,8 @@ async def scenario(
         if log_scan.hits:
             errors.append("sensitive_log_content")
             row["success"] = False
+            if "deterministic_success" in row:
+                row["deterministic_success"] = False
         engine.dispose()
     return row
 

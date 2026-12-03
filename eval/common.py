@@ -199,21 +199,9 @@ def git(*args: str) -> str:
     return subprocess.check_output(["git", "-C", str(ROOT), *args], encoding="utf-8").strip()
 
 
-def report(
-    kind: str,
-    cfg: Settings,
-    paths: Sequence[Path],
-    selection: dict[str, Any],
-    rows: list[dict[str, Any]],
-    metrics: dict[str, Any],
-    *,
-    synthetic: bool = False,
-    directory: Path = ROOT / "reports",
-    instant: datetime | None = None,
-) -> Path:
+def report_configuration(cfg: Settings, paths: Sequence[Path]) -> dict[str, Any]:
     judge = judge_config(cfg)
-    metadata = {
-        "kind": kind,
+    return {
         "dataset_version": 1,
         "dataset_sha256": dataset_digest(paths),
         "agent": [cfg.llm_provider, cfg.llm_model],
@@ -245,6 +233,24 @@ def report(
                 "soft_budget_usd",
             }
         ),
+    }
+
+
+def report(
+    kind: str,
+    cfg: Settings,
+    paths: Sequence[Path],
+    selection: dict[str, Any],
+    rows: list[dict[str, Any]],
+    metrics: dict[str, Any],
+    *,
+    synthetic: bool = False,
+    directory: Path = ROOT / "reports",
+    instant: datetime | None = None,
+) -> Path:
+    metadata = {
+        "kind": kind,
+        **report_configuration(cfg, paths),
         "synthetic": synthetic,
         **selection,
     }

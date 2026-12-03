@@ -12,7 +12,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Literal, TypeVar
+from typing import Literal, Protocol, TypeVar
 
 from pydantic import ValidationError
 
@@ -31,6 +31,16 @@ from conductor.trace.cost import charge
 
 class ReplayMiss(LookupError):
     pass
+
+
+class AttemptReservation(Protocol):
+    def finish(self, result: CallResult | None, error: BaseException | None) -> None: ...
+
+
+class AttemptAdmission(Protocol):
+    def reserve(
+        self, provider: str, identity: Mapping[str, object], now: float
+    ) -> AttemptReservation | float: ...
 
 
 class RetryExhausted(RuntimeError):
@@ -94,6 +104,7 @@ class LiveCalls:
         wall_time: Callable[[], float] = time.time,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         jitter: Callable[[], float] = random.random,
+        admission: AttemptAdmission | None = None,
     ) -> None:
         if mode not in ("live", "replay"):
             raise ValueError("Unknown call mode")
@@ -110,6 +121,7 @@ class LiveCalls:
         self.wall_time = wall_time
         self.sleep = sleep
         self.jitter = jitter
+        self.admission = admission
         self._attempts: dict[str, deque[float]] = {}
 
     def _retry_delay(self, error: ProviderError, attempt: int) -> float:
@@ -136,8 +148,13 @@ class LiveCalls:
         return remaining - spent
 
     async def _acquire(
-        self, provider: str, remaining: float, attempts: int, last_status: int | None
-    ) -> float:
+        self,
+        provider: str,
+        identity: Mapping[str, object],
+        remaining: float,
+        attempts: int,
+        last_status: int | None,
+    ) -> tuple[float, AttemptReservation | None]:
         if provider not in self.rpm:
             raise ValueError("No RPM limit configured for provider")
         history = self._attempts.setdefault(provider, deque())
@@ -146,9 +163,15 @@ class LiveCalls:
             while history and history[0] <= now - 60:
                 history.popleft()
             if len(history) < self.rpm[provider]:
+                reservation = (
+                    self.admission.reserve(provider, identity, now) if self.admission else None
+                )
+                if isinstance(reservation, float):
+                    remaining = await self._wait(reservation, remaining, attempts, last_status)
+                    continue
                 # Atomic between awaits on the shared event loop.
                 history.append(now)
-                return remaining
+                return remaining, reservation
             remaining = await self._wait(history[0] + 60 - now, remaining, attempts, last_status)
 
     async def generate(
@@ -360,12 +383,22 @@ class LiveCalls:
         remaining = self.max_wait
         last_status = None
         for attempt in range(self.max_attempts):
-            remaining = await self._acquire(provider, remaining, attempt, last_status)
+            remaining, reservation = await self._acquire(
+                provider, identity, remaining, attempt, last_status
+            )
             start = self.clock()
             try:
-                response = await invoke()
-                if validate is not None:
-                    response = validate(response)
+                raw: Result | None = None
+                try:
+                    raw = await invoke()
+                    response = validate(raw) if validate is not None else raw
+                except BaseException as failure:
+                    if reservation is not None:
+                        reservation.finish(raw, failure)
+                    raise
+                else:
+                    if reservation is not None:
+                        reservation.finish(raw, None)
             except ProviderError as exc:
                 if on_http_error is not None:
                     on_http_error(
