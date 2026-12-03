@@ -26,6 +26,7 @@ class Reservation:
     provider: str
     number: int
     tokens: int
+    request_key: str
 
     def finish(self, result: CallResult | None, error: BaseException | None) -> None:
         self.quota.settle(self, result, error)
@@ -75,7 +76,7 @@ class WindowQuota:
         raise QuotaStopped(self.stopped)
 
     def reserve(
-        self, provider: str, identity: Mapping[str, object], now: float
+        self, provider: str, identity: Mapping[str, object], now: float, *, request_key: str
     ) -> Reservation | float:
         if self.stopped is not None:
             raise QuotaStopped(self.stopped)
@@ -104,7 +105,7 @@ class WindowQuota:
         self.emit(
             {"event": "attempt", "provider": provider, "number": number, "reserved_tokens": tokens}
         )
-        return Reservation(self, provider, number, tokens)
+        return Reservation(self, provider, number, tokens, request_key)
 
     def settle(
         self, reservation: Reservation, result: CallResult | None, error: BaseException | None
@@ -141,6 +142,9 @@ class WindowQuota:
             outcome = "cancelled"
         else:
             outcome = "transport_or_request_error"
+        diagnostic = (
+            error.diagnostic(reservation.request_key) if isinstance(error, ProviderError) else {}
+        )
         self.emit(
             {
                 "event": "settled",
@@ -151,6 +155,7 @@ class WindowQuota:
                 "tokens_in": incoming,
                 "tokens_out": outgoing,
                 "budget_charge": max(charge, (incoming or 0) + (outgoing or 0)),
+                **diagnostic,
             }
         )
 

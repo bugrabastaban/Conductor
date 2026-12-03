@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any, Literal, Protocol, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -93,11 +94,29 @@ class LLMResponse(TokenUsage):
         return self
 
 
+class ProviderErrorCategory(StrEnum):
+    STRUCTURED_OUTPUT_REJECTED = "structured_output_rejected"
+    TOOL_USE_REJECTED = "tool_use_rejected"
+    UNCLASSIFIED_HTTP_ERROR = "unclassified_http_error"
+
+
 class ProviderError(RuntimeError):
-    def __init__(self, status: int, retry_after: str | None = None) -> None:
+    def __init__(
+        self,
+        status: int,
+        retry_after: str | None = None,
+        *,
+        category: ProviderErrorCategory | None = None,
+    ) -> None:
         super().__init__(f"Provider returned HTTP {status}")
         self.status = status
         self.retry_after = retry_after
+        self.category = category
+
+    def diagnostic(self, request_key: str) -> dict[str, str]:
+        if self.category is None:
+            return {}
+        return {"error_category": self.category.value, "request_key": request_key}
 
 
 class LLMProvider(Protocol):

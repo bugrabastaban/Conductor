@@ -1,8 +1,10 @@
 """Recompute comparison metrics from observations with explicit coverage."""
 
+import re
 from collections import Counter, defaultdict
 from typing import Any
 
+from conductor.llm.base import ProviderErrorCategory
 from conductor.trace.cost import charge
 from eval.cases import classification
 from eval.common import distribution, rate
@@ -31,6 +33,7 @@ def dispatch_metrics(
     """Summarize dispatches, including attempts belonging to interrupted cells."""
     totals: dict[str, Counter[str]] = defaultdict(Counter)
     errors: dict[str, Counter[str]] = defaultdict(Counter)
+    diagnostics: dict[str, list[dict[str, Any]]] = defaultdict(list)
     costs: dict[str, float] = defaultdict(float)
     for event in events:
         if event["event"] not in ("attempt", "settled"):
@@ -48,6 +51,24 @@ def dispatch_metrics(
             errors[provider][outcome] += 1
         if event["http_status"] is not None:
             errors[provider][f"http_{event['http_status']}"] += 1
+        if "error_category" in event:
+            category = event["error_category"]
+            key = event.get("request_key")
+            if (
+                outcome != "http_error"
+                or type(event["http_status"]) is not int
+                or category not in tuple(ProviderErrorCategory)
+                or not isinstance(key, str)
+                or re.fullmatch(r"[0-9a-f]{64}", key) is None
+            ):
+                raise ValueError("Invalid provider HTTP diagnostic in dispatch ledger")
+            diagnostics[provider].append(
+                {
+                    "request_key": key,
+                    "http_status": event["http_status"],
+                    "error_category": category,
+                }
+            )
         incoming, outgoing = event["tokens_in"], event["tokens_out"]
         tally["known_input_tokens"] += incoming or 0
         tally["known_output_tokens"] += outgoing or 0
@@ -62,6 +83,7 @@ def dispatch_metrics(
             if tally["attempts_with_token_counts"]
             else None,
             "errors": dict(errors[provider]),
+            **({"http_diagnostics": diagnostics[provider]} if diagnostics[provider] else {}),
         }
         for provider, tally in totals.items()
     }

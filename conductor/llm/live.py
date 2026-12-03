@@ -39,7 +39,7 @@ class AttemptReservation(Protocol):
 
 class AttemptAdmission(Protocol):
     def reserve(
-        self, provider: str, identity: Mapping[str, object], now: float
+        self, provider: str, identity: Mapping[str, object], now: float, *, request_key: str
     ) -> AttemptReservation | float: ...
 
 
@@ -154,6 +154,8 @@ class LiveCalls:
         remaining: float,
         attempts: int,
         last_status: int | None,
+        *,
+        request_key: str,
     ) -> tuple[float, AttemptReservation | None]:
         if provider not in self.rpm:
             raise ValueError("No RPM limit configured for provider")
@@ -164,7 +166,9 @@ class LiveCalls:
                 history.popleft()
             if len(history) < self.rpm[provider]:
                 reservation = (
-                    self.admission.reserve(provider, identity, now) if self.admission else None
+                    self.admission.reserve(provider, identity, now, request_key=request_key)
+                    if self.admission
+                    else None
                 )
                 if isinstance(reservation, float):
                     remaining = await self._wait(reservation, remaining, attempts, last_status)
@@ -206,7 +210,8 @@ class LiveCalls:
                 LLMResponse,
                 validate=validate,
             )
-        key = f"llm:{node.next_call()}:{_digest(provider, identity)}"
+        request_key = _digest(provider, identity)
+        key = f"llm:{node.next_call()}:{request_key}"
         prompt = json.dumps(
             {"messages": identity["messages"], "tools": identity["tools"]}, ensure_ascii=False
         )
@@ -261,7 +266,7 @@ class LiveCalls:
                     meta={"model": request.model, "provider": provider},
                 )
 
-        def retry(attempt: int, status: int, latency: int) -> None:
+        def record_http_failure(attempt: int, error: ProviderError, latency: int) -> None:
             node.emit(
                 TraceType.LLM_CALL,
                 "provider_attempt_failed",
@@ -272,9 +277,10 @@ class LiveCalls:
                 meta={
                     "model": request.model,
                     "provider": provider,
-                    "http_status": status,
+                    "http_status": error.status,
                     "provider_attempt": attempt,
                     "billable": False,
+                    **error.diagnostic(request_key),
                 },
             )
 
@@ -286,7 +292,7 @@ class LiveCalls:
                 LLMResponse,
                 validate=validate,
                 observe=observe,
-                on_http_error=retry,
+                on_http_error=record_http_failure,
             )
         except StructuredOutputError as error:
             usage = error.usage
@@ -359,10 +365,11 @@ class LiveCalls:
         *,
         validate: Callable[[Result], Result] | None = None,
         observe: Callable[[Result], None] | None = None,
-        on_http_error: Callable[[int, int, int], None] | None = None,
+        on_http_error: Callable[[int, ProviderError, int], None] | None = None,
     ) -> Result:
         """Invoke a lazy, single-attempt LLM or search callback on a live cache miss."""
-        path = self.cache_dir / (_digest(provider, identity) + ".json")
+        request_key = _digest(provider, identity)
+        path = self.cache_dir / (request_key + ".json")
         try:
             cached = path.read_bytes()
         except FileNotFoundError:
@@ -384,7 +391,7 @@ class LiveCalls:
         last_status = None
         for attempt in range(self.max_attempts):
             remaining, reservation = await self._acquire(
-                provider, identity, remaining, attempt, last_status
+                provider, identity, remaining, attempt, last_status, request_key=request_key
             )
             start = self.clock()
             try:
@@ -401,9 +408,7 @@ class LiveCalls:
                         reservation.finish(raw, None)
             except ProviderError as exc:
                 if on_http_error is not None:
-                    on_http_error(
-                        attempt + 1, exc.status, round(max(0, self.clock() - start) * 1000)
-                    )
+                    on_http_error(attempt + 1, exc, round(max(0, self.clock() - start) * 1000))
                 if exc.status != 429 and not 500 <= exc.status < 600:
                     raise
                 last_status = int(exc.status)

@@ -1,26 +1,42 @@
 import asyncio
 import json
+import logging
 from contextlib import closing
 from dataclasses import asdict
+from datetime import UTC, datetime
 from hashlib import sha256
+from traceback import format_exception
 
 import httpx
 import pytest
 from pydantic import SecretStr
+from sqlalchemy.orm import sessionmaker
 from test_graph import draft, sub
 
 from conductor.agents.specialists import Decision, ReportWriterDecision, WriterDecision
 from conductor.config.settings import Settings
-from conductor.llm.base import FakeLLM, LLMRequest, LLMResponse, Message, ProviderError
+from conductor.db.session import create_tables, make_engine
+from conductor.db.tasks import Tasks
+from conductor.llm.base import (
+    FakeLLM,
+    LLMRequest,
+    LLMResponse,
+    Message,
+    ProviderError,
+    StructuredOutputError,
+)
 from conductor.llm.gemini import GeminiProvider
 from conductor.llm.groq import GroqProvider
 from conductor.llm.live import LiveCalls, cache_key
 from conductor.memory.embedding import FakeEmbedding
 from conductor.memory.service import Extraction
-from conductor.schemas import Plan, ReviewCriteria
+from conductor.runtime import FixedClock, FixedIdGenerator
+from conductor.schemas import Plan, ReviewCriteria, TaskCreate
+from conductor.trace.context import TaskTrace
 from eval import run_provider_comparison as runner
 from eval.common import IndexedCalls, judge_config
 from eval.comparison_journal import Journal, encode
+from eval.comparison_metrics import dispatch_metrics
 from eval.comparison_quota import QuotaStopped, WindowQuota
 from eval.judge import judgment_request
 from eval.run_memory import comparison_request, format_identity
@@ -193,20 +209,20 @@ def test_reservation_accounts_for_inflight_and_settled_tokens():
         record=events.append,
         estimate=lambda request: 3500,
     )
-    first = quota.reserve("groq", {}, clock())
+    first = quota.reserve("groq", {}, clock(), request_key="a" * 64)
     assert not isinstance(first, float)
-    assert quota.reserve("groq", {}, clock()) == 1.0
+    assert quota.reserve("groq", {}, clock(), request_key="b" * 64) == 1.0
     assert quota.summary()["attempts"] == {"groq": 1}
     first.finish(LLMResponse(text="ok", tokens_in=2200, tokens_out=800), None)
-    assert quota.reserve("groq", {}, clock()) == 60.0
+    assert quota.reserve("groq", {}, clock(), request_key="b" * 64) == 60.0
     clock.now = 60
-    second = quota.reserve("groq", {}, clock())
+    second = quota.reserve("groq", {}, clock(), request_key="b" * 64)
     assert not isinstance(second, float)
     second.finish(LLMResponse(text="ok", tokens_in=3800, tokens_out=300), None)
     assert quota.summary()["observed_input_tokens"]["groq"] == 6000
     assert quota.summary()["charged_budget_tokens"]["groq"] == 7100
     with pytest.raises(QuotaStopped, match="underestimated"):
-        quota.reserve("groq", {}, clock())
+        quota.reserve("groq", {}, clock(), request_key="c" * 64)
     assert [e["event"] for e in events] == ["attempt", "settled", "attempt", "settled", "stop"]
 
 
@@ -298,7 +314,7 @@ def test_unknown_usage_and_nonretryable_errors_pause_admission(status):
         record=lambda event: None,
         estimate=lambda request: 1000,
     )
-    lease = quota.reserve("groq", {}, clock())
+    lease = quota.reserve("groq", {}, clock(), request_key="a" * 64)
     assert not isinstance(lease, float)
     if status is None:
         lease.finish(LLMResponse(text="Missing accounting"), None)
@@ -308,7 +324,214 @@ def test_unknown_usage_and_nonretryable_errors_pause_admission(status):
     assert quota.input_tokens["groq"] == quota.output_tokens["groq"] == 0
     assert quota.charged["groq"] == 1000 and quota.held["groq"] == 0
     with pytest.raises(QuotaStopped):
-        quota.reserve("groq", {}, clock())
+        quota.reserve("groq", {}, clock(), request_key="b" * 64)
+
+
+@pytest.mark.parametrize(
+    "body,category",
+    [
+        (b'{"error":{"code":"json_validate_failed"}}', "structured_output_rejected"),
+        (b'{"error":{"code":"tool_use_failed"}}', "tool_use_rejected"),
+        (b'{"error":{"code":"future_unrecognized_code"}}', "unclassified_http_error"),
+        (b'{"error":{"type":"json_validate_failed"}}', "unclassified_http_error"),
+        (b'{"error":{"code":{"nested":"tool_use_failed"}}}', "unclassified_http_error"),
+        (b'{"error":{"code":"json_validate_failed user@example.test"}}', "unclassified_http_error"),
+        (b'{"error":{"code":"tool_use_failed"', "unclassified_http_error"),
+        (b"<html>user@example.test</html>", "unclassified_http_error"),
+        (b"\xff", "unclassified_http_error"),
+        (b"[" * 2000 + b"]" * 2000, "unclassified_http_error"),
+        (b'{"error":{"code":"tool_use_failed"}}' + b" " * 65536, "unclassified_http_error"),
+    ],
+)
+def test_groq_http_error_category_uses_only_exact_allowlisted_codes(body, category):
+    provider = GroqProvider(
+        "offline-placeholder",
+        httpx.MockTransport(lambda request: httpx.Response(400, content=body)),
+    )
+    request = LLMRequest(model="openai/gpt-oss-120b", messages=[Message(role="user", content="Q")])
+    with pytest.raises(ProviderError, match="^Provider returned HTTP 400$") as raised:
+        asyncio.run(provider.generate(request))
+    error = raised.value
+    assert error.category == category and error.status == 400
+    assert error.__context__ is None and error.__cause__ is None
+    assert set(vars(error)) == {"status", "retry_after", "category"}
+
+
+@pytest.mark.parametrize("diagnostics", [True, False], ids=["groq", "historical-shape"])
+def test_nonretryable_http_diagnostics_reach_trace_journal_and_report(
+    tmp_path, monkeypatch, corpus, cfg, simulated, caplog, diagnostics
+):
+    caplog.set_level(logging.INFO)
+    root = tmp_path / "campaign"
+    engine = make_engine(f"sqlite:///{(tmp_path / 'trace.sqlite').as_posix()}")
+    create_tables(engine)
+    clock = Ticks()
+    tasks = Tasks(
+        sessionmaker(engine),
+        FixedClock(datetime(2026, 1, 1, tzinfo=UTC)),
+        FixedIdGenerator(str(i) for i in range(100)),
+    )
+    task = tasks.create(TaskCreate(goal="Offline error diagnostic."))
+    trace = TaskTrace(tasks.trace, task.id, tasks.clock, tasks.ids, clock)
+    prompt = "unmasked-request-sentinel"
+    secret = "gsk_offline_test_credential"
+    error_body = {
+        "error": {
+            "code": "json_validate_failed",
+            "type": "untrusted-type-sentinel",
+            "message": "untrusted message patient@example.test",
+            "failed_generation": "untrusted candidate sentinel",
+            "authorization": f"Bearer {secret}",
+            "prompt": prompt,
+        }
+    }
+    requests = []
+    errors = []
+
+    def handle(http):
+        requests.append(http)
+        return httpx.Response(400, json=error_body)
+
+    historical = FakeLLM([ProviderError(400)])
+    provider = GroqProvider(secret, httpx.MockTransport(handle)) if diagnostics else historical
+    request = LLMRequest(
+        model="openai/gpt-oss-120b",
+        messages=[Message(role="system", content=prompt), Message(role="user", content="Revise")],
+        response_schema=Decision,
+    )
+    expected = {
+        "error_category": "structured_output_rejected",
+        "request_key": cache_key("groq", request),
+    }
+
+    async def observe(data, scope, item, config, calls, cell, prior):
+        calls.cache_dir = cell / "cache"
+        with trace.node("researcher", "revision", agent="researcher"):
+            with pytest.raises(ProviderError) as raised:
+                await calls.generate("groq", request, lambda: provider)
+            errors.append(raised.value)
+            follow_on = request.model_copy(
+                update={"messages": [Message(role="user", content="Retry")]}
+            )
+            with pytest.raises(QuotaStopped, match="groq_http_error"):
+                await calls.generate("groq", follow_on, lambda: provider)
+        assert not calls.cache_dir.exists()
+        return {"status": "awaiting_approval", "deterministic_success": False}
+
+    monkeypatch.setattr(runner, "observe", observe)
+    path, stop = collect(root, corpus, cfg, runner.Selection("B", "tasks", 0, "first"))
+    assert stop == "groq_http_error"
+    assert len(requests) == int(diagnostics)
+    assert len(historical.requests) == int(not diagnostics)
+    events = tasks.trace.events(task.id, kind="llm_call")
+    [failed] = events
+    assert failed.name == "provider_attempt_failed" and failed.meta["http_status"] == 400
+    assert failed.input is None and failed.output is None
+    with closing(Journal(root, read_only=True)) as journal:
+        attempts = journal.attempts(1)
+        [cell] = journal.cells(window=1)
+        assert cell["state"] == "interrupted"
+        assert runner.verify_windows(journal, corpus)[0] == []
+    assert [row["event"] for row in attempts] == ["attempt", "settled", "stop"]
+    failure = attempts[1]
+    assert (
+        failure["http_status"] == 400 and failure["budget_charge"] == attempts[0]["reserved_tokens"]
+    )
+    assert failure["tokens_in"] is None and failure["tokens_out"] is None
+    report = json.loads(path.read_bytes())
+    stats = report["metrics"]["dispatch_accounting"]["groq"]
+    assert stats["attempts"] == stats["settled"] == stats["incomplete_usage"] == 1
+    assert stats["errors"] == {"http_error": 1, "http_400": 1}
+    if diagnostics:
+        for persisted in (failure, failed.meta):
+            assert {key: persisted[key] for key in expected} == expected
+        assert stats["http_diagnostics"] == [{**expected, "http_status": 400}]
+    else:
+        assert "http_diagnostics" not in stats
+        assert not (expected.keys() & failure.keys() or expected.keys() & failed.meta.keys())
+
+    outputs = b"\n".join(
+        [
+            caplog.text.encode(),
+            "\n".join(format_exception(errors[0])).encode(),
+            json.dumps(vars(errors[0])).encode(),
+            path.read_bytes(),
+            path.with_suffix(".md").read_bytes(),
+            (root / "journal.sqlite").read_bytes(),
+            (tmp_path / "trace.sqlite").read_bytes(),
+        ]
+    )
+    for forbidden in (secret, prompt, "failed_generation", *error_body["error"].values()):
+        assert forbidden.encode() not in outputs
+    engine.dispose()
+
+
+def test_retryable_groq_http_diagnostics_and_invalid_success_are_distinct(tmp_path):
+    clock = Ticks()
+    events = []
+    quota = WindowQuota(
+        {"groq": 3}, {}, {"groq": 5000}, clock=clock, record=events.append, estimate=lambda _: 1000
+    )
+    calls = LiveCalls(
+        tmp_path, {"groq": 5}, monotonic=clock, sleep=clock.sleep, jitter=lambda: 0, admission=quota
+    )
+    results = iter(
+        [
+            httpx.Response(429, headers={"Retry-After": "3"}, text="unclassified body"),
+            httpx.Response(503, json={"error": {"code": "unrecognized"}}),
+            httpx.Response(
+                200,
+                json={
+                    "choices": [{"finish_reason": "stop", "message": {"content": '{"bad":true}'}}],
+                    "usage": {"prompt_tokens": 19, "completion_tokens": 4},
+                },
+            ),
+        ]
+    )
+    payloads = []
+
+    def handle(request):
+        payloads.append(request.content)
+        return next(results)
+
+    req = LLMRequest(
+        model="openai/gpt-oss-120b",
+        messages=[Message(role="user", content="Revise")],
+        response_schema=Decision,
+    )
+    provider = GroqProvider("offline-placeholder", httpx.MockTransport(handle))
+    with pytest.raises(StructuredOutputError):
+        asyncio.run(calls.generate("groq", req, lambda: provider))
+    assert len(payloads) == 3 and len(set(payloads)) == 1
+    assert clock.now == 5
+    settled = [event for event in events if event["event"] == "settled"]
+    assert [e["outcome"] for e in settled] == [
+        "http_error",
+        "http_error",
+        "invalid_structured_output",
+    ]
+    assert [e["http_status"] for e in settled] == [429, 503, None]
+    for e in settled[:2]:
+        assert e["request_key"] == cache_key("groq", req)
+        assert e["error_category"] == "unclassified_http_error"
+    assert "error_category" not in settled[2] and "request_key" not in settled[2]
+    assert quota.charged["groq"] == 2023 and quota.unknown_usage["groq"] == 2
+    assert quota.input_tokens["groq"] == 19 and quota.output_tokens["groq"] == 4
+    assert quota.held["groq"] == 0 and quota.stopped is None
+    assert not list(tmp_path.glob("*.json"))
+
+
+def test_report_reader_rejects_an_unrecognized_persisted_category_without_echoing_it():
+    event = {
+        "event": "settled",
+        "provider": "groq",
+        "outcome": "http_error",
+        "http_status": 400,
+        "request_key": "a" * 64,
+        "error_category": "credential-sentinel",
+    }
+    with pytest.raises(ValueError, match="^Invalid provider HTTP diagnostic in dispatch ledger$"):
+        dispatch_metrics([event], {"groq": "openai/gpt-oss-120b"})
 
 
 @pytest.fixture

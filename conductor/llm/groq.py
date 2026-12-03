@@ -9,10 +9,29 @@ from conductor.llm.base import (
     LLMRequest,
     LLMResponse,
     ProviderError,
+    ProviderErrorCategory,
     StructuredOutputError,
     TokenUsage,
     ToolCall,
 )
+
+_ERROR_CATEGORIES = {
+    "json_validate_failed": ProviderErrorCategory.STRUCTURED_OUTPUT_REJECTED,
+    "tool_use_failed": ProviderErrorCategory.TOOL_USE_REJECTED,
+}
+
+
+def _error_category(response: httpx.Response) -> ProviderErrorCategory:
+    fallback = ProviderErrorCategory.UNCLASSIFIED_HTTP_ERROR
+    if len(response.content) > 64 * 1024:
+        return fallback
+    try:
+        body = response.json()
+    except (ValueError, RecursionError):
+        return fallback
+    error = body.get("error") if isinstance(body, dict) else None
+    code = error.get("code") if isinstance(error, dict) else None
+    return _ERROR_CATEGORIES.get(code, fallback) if isinstance(code, str) else fallback
 
 
 def _strict_schema(node: dict[str, Any]) -> None:
@@ -72,7 +91,11 @@ class GroqProvider:
                 json=payload,
             )
         if not response.is_success:
-            raise ProviderError(response.status_code, response.headers.get("retry-after"))
+            raise ProviderError(
+                response.status_code,
+                response.headers.get("retry-after"),
+                category=_error_category(response),
+            )
         data = response.json()
         choice = data["choices"][0]
         usage = data.get("usage") or {}
