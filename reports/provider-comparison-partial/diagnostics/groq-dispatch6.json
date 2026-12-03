@@ -1,0 +1,22 @@
+{
+  "revision": "94661abf8a26d024e7c988cd5aafb57595e4daa8",
+  "historical_revision": "9d0d3ebf301b9a4dda0e654c46872f166ed45c23",
+  "provider": "groq",
+  "model": "openai/gpt-oss-120b",
+  "temperature": 0,
+  "schema": "Decision",
+  "run_index": 0,
+  "request_key": "ff0d99509b5a2fe66a588ecf6351ac0f53a3f5251a1e71a4df72cb763f97a937",
+  "body_bytes": 5760,
+  "body_sha256": "0bab5da5465c86375ea3775d4f2704146913d451ca6ff871e4170c904b6f49e9",
+  "reserved_tokens": 2955,
+  "mode": "live",
+  "confirmed_token_allowance": 6000,
+  "dispatch_count": 1,
+  "http_status": 400,
+  "outcome": "http_error",
+  "error_category": "structured_output_rejected",
+  "tokens_in": null,
+  "tokens_out": null,
+  "elapsed_seconds": 1.594
+}
