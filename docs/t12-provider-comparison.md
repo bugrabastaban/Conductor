@@ -1,5 +1,7 @@
 # T12-B staged provider comparison
 
+**Partial — known provider limitation; full measurement acceptance criteria not satisfied.** The owner closed this collection effort with partial evidence. The commands below record the campaign protocol. [Measured results and original reports](../reports/provider-comparison-partial/README.md)
+
 The campaign compares all 12 frozen dev tasks at run indices 0, 1 and 2. Each setup has 36 task observations, three dev rail-pair comparisons where eligible, a separate 20-case Judge calibration set and a separate 20-case standalone Reviewer set.
 
 | Setup | Agent and inline Reviewer | Independent Judge |
@@ -162,4 +164,18 @@ The owner can review the aggregate and source report pairs for subsequent eviden
 - All 13 window dry-runs passed as separate processes with explicit repeat indices and no campaign state created. Windows PowerShell 5.1 parsed all 51 single-line commands, and the credential-free settings assertion verified Gemini 15 RPM and Groq 3 RPM. The regression suite exercised reciprocal model transport with mock HTTP, isolated memory arms with FakeLLM, concurrent and retry admission, durable claims across journal reopenings, and full and partial aggregation with invalid provenance rejection.
 - With credentials cleared and no dotenv in the test checkout, the focused suite passed 84 tests. The new comparison test file passed all 22 cases on its own. `make lint` passed Ruff, mypy, ESLint and TypeScript. `make test` passed 466 backend and 50 frontend tests.
 - All 12 original T11 report files matched their recorded hashes. The fingerprints for the 284 baseline cache entries and 132 preliminary cache entries matched. The four T12-A original and sensitivity reports, the 47-file original campaign fingerprint covering 31 cache entries and both arms, and the single sensitivity cache entry also matched.
-- Live collection remains pending owner review. Actual Groq agent schema acceptance, quota behavior and pacing under the fixed deadline require measurement in the first authorized campaign segment.
+- At this preflight, live collection still awaited owner approval. The first authorized Groq agent segment later exposed the limitation documented below.
+
+## Owner-approved partial closure
+
+On December 3, 2026, the owner accepted retention of the partial evidence. The completed record covers 93 of 158 observations, including all 80 auxiliary cases, 12 Setup A task observations with nine successes, and one Setup A memory comparison. Setup B has no complete task observation. One cell is interrupted and 64 are unstarted. The required two-setup, three-repeat dev measurements, paired outcomes, and repeat consistency remain unmet. The standalone Reviewer and Judge calibration results in the archived report remain valid observations on their frozen cases.
+
+The campaign at `9d0d3ebf301b9a4dda0e654c46872f166ed45c23` stopped on HTTP 400 during Researcher dispatch 6 in `B/tasks/0/research_summary-001`, after an inline Reviewer rejection. The sanitized diagnostic patch `ad1d3a25fc9c07f8a48c20f4e63822866d32070f` and runner `94661abf8a26d024e7c988cd5aafb57595e4daa8` enabled one isolated owner probe. It reproduced HTTP 400 with `structured_output_rejected` and remains outside the evaluation denominators. The historical response category is unconfirmed. The investigation established no specific schema incompatibility or client request-construction defect. The owner chose to preserve the interruption and conserve quota. [Execution sequence and separate probe](../reports/provider-comparison-partial/README.md#interrupted-groq-cell-and-separate-probe)
+
+Evidence commit `af422e611e0fea1c45caafe38a8c756021e5e1d5` preserves the authoritative aggregate pair, six source window pairs, and sanitized probe report. All 15 artifact hashes matched in the staging index and committed blobs. The read-only verifier reconciled six source receipts, window membership, recorded dispatches and aggregate metrics. Successful graph trace request keys matched their cache entries, and the auxiliary and independent Judge keys matched reconstructed requests. The campaign fingerprint for 324 files remains `3843eeabc19349a880530afc75a70226a76ed46b38c808c744005c680d5acb23`. The 322-file backup fingerprint remains `ce5406348cc329c6816008c55d264187a721d871f845dbdb4159d5b4df8c9f27`. The two files added after backup are the latest aggregate pair. The interrupted task state, cache, journal, and approvals remain in the original evidence stores.
+
+Closure verification passed `make lint` and `make test` in an isolated checkout with provider credentials cleared. The suite passed 498 backend and 50 frontend tests. This closure used no live provider requests.
+
+A future collection would require separate authorization, a fresh pinned checkout and campaign identity, isolated caches, the frozen dev set, and an explicit quota plan. Collect both setups and all three repeat indices under that campaign's comparable conditions before computing paired or consistency metrics. The original interrupted cell stays in the partial archive. The old and new observations retain separate provenance and denominators.
+
+The T12-C handoff identifies eligible sealed task observations and separates revision, goal-family, and repeated measurements. Classifying failures and selecting a prompt improvement remain pending owner instruction. [T12-C handoff](../reports/provider-comparison-partial/README.md#t12-c-handoff)

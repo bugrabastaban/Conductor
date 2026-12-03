@@ -259,3 +259,9 @@
 - **Done.** The owner accepted the sanitized HTTP error patch in `ad1d3a2`. The isolated probe reconstructs dispatch 6 from read-only evidence, checks the original request key and reconstructed wire digest, and limits each invocation to one transport dispatch. [Probe implementation](../eval/probe_groq_dispatch6.py)
 - **Verified.** The backup-derived envelope matched at 5,760 bytes and a 2,955-token local reservation. Credential-free verification passed 76 focused tests, `make lint`, and `make test` with 498 backend and 50 frontend tests. The original campaign and backup fingerprints matched.
 - **Next.** Await explicit owner authorization and confirmed free-tier headroom before any live probe. The historical 400 remains unresolved and the campaign remains partial. Any probe result is outside official evaluation denominators.
+
+### T12-B partial provider comparison closure
+
+- **Done.** The owner accepted retention of the partial evidence. **Partial — known provider limitation; full measurement acceptance criteria not satisfied.** Commit `af422e6` preserves the original aggregate, six source windows, and separate owner probe. [Partial report](../reports/provider-comparison-partial/README.md)
+- **Verified.** The archive covers 93/158 complete observations. Setup A recorded 9/12 task successes and Setup B has no complete task observation. The single owner probe reproduced HTTP 400 with `structured_output_rejected`. The original category remains unconfirmed. All 15 committed report hashes and both historical tree fingerprints matched. Credential-free `make lint` and `make test` passed with 498 backend and 50 frontend tests.
+- **Next.** Await owner review. T12-C can use the sealed dev task records in their own cohorts. Provider interruptions, unstarted cells, and the isolated probe remain outside the task failure-class denominator. [T12-C handoff](../reports/provider-comparison-partial/README.md#t12-c-handoff)
