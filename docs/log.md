@@ -253,3 +253,9 @@
 - **Done.** Commit `9d0d3eb` adds reciprocal provider comparison on the 12 frozen dev tasks with three explicit repeats, isolated task and memory arms, durable window receipts, strict staged aggregation and opt-in admission for every dispatch and retry. Judge calibration and standalone Reviewer observations have separate sets. [Execution and budgets](t12-provider-comparison.md)
 - **Verified.** The credential-free focused suite passed 84 tests. `make lint` passed and `make test` passed 466 backend and 50 frontend tests. The detached configuration check and all 13 window dry-runs passed without creating campaign state. The T11 and T12-A report and cache hashes matched. [Offline evidence](t12-provider-comparison.md#offline-verification)
 - **Next.** Await owner review and live authorization. The first Groq agent window is a real six-task segment and requires review before further Groq agent windows. The local token estimate needs supervised headroom. Reciprocal Judge identity remains a confound after calibration. The three-repeat target stands.
+
+### T12-B Groq dispatch 6 diagnostic
+
+- **Done.** The owner accepted the sanitized HTTP error patch in `ad1d3a2`. The isolated probe reconstructs dispatch 6 from read-only evidence, checks the original request key and reconstructed wire digest, and limits each invocation to one transport dispatch. [Probe implementation](../eval/probe_groq_dispatch6.py)
+- **Verified.** The backup-derived envelope matched at 5,760 bytes and a 2,955-token local reservation. Credential-free verification passed 76 focused tests, `make lint`, and `make test` with 498 backend and 50 frontend tests. The original campaign and backup fingerprints matched.
+- **Next.** Await explicit owner authorization and confirmed free-tier headroom before any live probe. The historical 400 remains unresolved and the campaign remains partial. Any probe result is outside official evaluation denominators.
