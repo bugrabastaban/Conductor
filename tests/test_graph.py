@@ -262,16 +262,22 @@ def test_terminal_email_only_without_report_cannot_complete(tmp_path):
     assert not h.records.events_for("task")
 
 
-@pytest.mark.parametrize("confidence,passes", [(0.59, False), (0.6, True)])
-def test_confidence_threshold(tmp_path, confidence, passes):
+@pytest.mark.parametrize("version", ["v2", "v3"])
+@pytest.mark.parametrize("confidence,passes", [(0.599999, False), (0.6, True)])
+def test_confidence_threshold(tmp_path, confidence, passes, version):
     h = Harness(
-        tmp_path, [draft(sub(1), confidence=confidence), write(), finish()], plan_confidence_min=0.6
+        tmp_path,
+        [draft(sub(1), confidence=confidence), write(), finish()],
+        plan_confidence_min=0.6,
+        supervisor_prompt_version=version,
     )
     state = asyncio.run(h.run())
     assert state.get("error") is None
     assert [i["trigger"] for i in state.get("intents", [])] == (
         [] if passes else ["low_plan_confidence"]
     )
+    assert state["supervisor_prompt_version"] == version
+    assert h.fake.requests[0].messages[0].content.startswith(f"# Supervisor {version}\n")
     assert len(h.fake.requests) == (3 if passes else 1)
     assert bool(h.records.events_for("task")) == passes and state["approvals"] == []
 

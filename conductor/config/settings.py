@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     fault_injection: FaultInjection | None = None
     tools_mode: Literal["fixture", "live"] = "fixture"
     eval_mode: Literal["live", "replay"] = "replay"
+    supervisor_prompt_version: Literal["v2", "v3"] = "v2"
     cache_dir: Path = Path(".cache")
     llm_provider: LLMName = "gemini"
     gemini_api_key: SecretStr | None = None

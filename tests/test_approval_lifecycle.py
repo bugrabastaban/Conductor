@@ -418,7 +418,8 @@ def test_delivery_confirmation_requires_narrow_assignment(confirmation, change, 
 
 
 @pytest.mark.parametrize("decision", ["modify", "approve"])
-def test_sent_successfully_completes_with_exact_approval(tmp_path, decision):
+def test_sent_successfully_completes_with_exact_approval(tmp_path, decision, monkeypatch):
+    monkeypatch.setenv("SUPERVISOR_PROMPT_VERSION", "v3")
     report_step = sub(3, deps=[2], tools=["write_file"])
     delivery = sub(4, deps=[3], tools=["send_email"])
     delivery["inputs"].append("s3")

@@ -140,6 +140,12 @@ async def run_graph(
         accounting[key] = meter
         return meter
 
+    def planning_version(state: State) -> str:
+        return state.get(
+            "supervisor_prompt_version",
+            PROMPT_VERSION if state.get("writer_prompt_version") == "v3" else "v1",
+        )
+
     def intake(state: State) -> State:
         return {
             "approvals": [],
@@ -147,6 +153,9 @@ async def run_graph(
             "claimed": [],
             "outcomes": {},
             "history": {},
+            "supervisor_prompt_version": config.supervisor_prompt_version
+            if WRITER_PROMPT_VERSION == "v3"
+            else "v1",
             "writer_prompt_version": WRITER_PROMPT_VERSION,
             "reviewer_prompt_version": REVIEWER_PROMPT_VERSION
             if WRITER_PROMPT_VERSION == "v3"
@@ -199,9 +208,7 @@ async def run_graph(
                 state["goal"],
                 state.get("memories", []),
                 observe=meter.observe,
-                prompt_version=PROMPT_VERSION
-                if state.get("writer_prompt_version") == "v3"
-                else "v1",
+                prompt_version=planning_version(state),
             )
             return {"plan": draft.plan, "planning_usage": meter.usage}
         except InvalidPlan:
@@ -632,11 +639,7 @@ async def run_graph(
                 return await entry(state)
             step = config.get("metadata", {}).get("langgraph_step", 0)
             agent = "supervisor" if name == "plan" else None
-            version = (
-                (PROMPT_VERSION if state.get("writer_prompt_version") == "v3" else "v1")
-                if agent
-                else None
-            )
+            version = planning_version(state) if agent else None
             with trace.node(name, f"graph:{name}:{step}", agent=agent, version=version) as node:
                 result = await entry(state)
                 if result.get("error"):

@@ -16,6 +16,14 @@ from conductor.trace.context import CURRENT_NODE
 PROMPT_VERSION = "v2"
 
 
+def supervisor_prompt(version: str) -> str:
+    if version not in ("v1", "v2", "v3"):
+        raise ValueError("Unknown Supervisor prompt version")
+    return (Path(__file__).with_name("prompts") / f"supervisor_{version}.md").read_text(
+        encoding="utf-8"
+    )
+
+
 @dataclass(frozen=True)
 class PlanningResult:
     plan: Plan
@@ -65,11 +73,7 @@ class Supervisor:
         observe: Callable[[TokenUsage | None], None] | None = None,
         prompt_version: str = PROMPT_VERSION,
     ) -> PlanningResult:
-        prompt = (
-            (Path(__file__).with_name("prompts") / f"supervisor_{prompt_version}.md")
-            .read_text(encoding="utf-8")
-            .rstrip()
-        )
+        prompt = supervisor_prompt(prompt_version).rstrip()
         system = "\n".join(
             [prompt, "", f"Configured subtask limit: {self._max_subtasks}.", *self._permissions]
         )

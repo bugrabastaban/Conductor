@@ -19,7 +19,7 @@ from conductor.agents import (
     REVIEWER_PROMPT_VERSION,
     WRITER_PROMPT_VERSION,
 )
-from conductor.agents.supervisor import PROMPT_VERSION
+from conductor.agents.supervisor import supervisor_prompt
 from conductor.config.settings import Settings
 from conductor.llm.base import LLMProvider, LLMRequest, LLMResponse, StructuredOutputError
 from conductor.llm.live import LiveCalls, ReplayMiss, RetryExhausted
@@ -206,8 +206,11 @@ def report_configuration(cfg: Settings, paths: Sequence[Path]) -> dict[str, Any]
         "dataset_sha256": dataset_digest(paths),
         "agent": [cfg.llm_provider, cfg.llm_model],
         "judge": [judge.llm_provider, judge.llm_model],
+        "supervisor_prompt_sha256": sha256(
+            supervisor_prompt(cfg.supervisor_prompt_version).encode()
+        ).hexdigest(),
         "prompt_versions": {
-            "supervisor": PROMPT_VERSION,
+            "supervisor": cfg.supervisor_prompt_version,
             "reviewer": REVIEWER_PROMPT_VERSION,
             "writer": WRITER_PROMPT_VERSION,
             "researcher": RESEARCHER_PROMPT_VERSION,
