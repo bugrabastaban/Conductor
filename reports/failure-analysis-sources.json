@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "sources": [
+    {
+      "id": "t11-dev",
+      "kind": "tasks",
+      "split": "dev",
+      "revision": "273f9731ea4d1e24e803cf261f2687afa20e4f36",
+      "path": "20261130T114200708105Z_tasks.json",
+      "sha256": "2340ecff6043e6cebbce8384b73a69d1a64d23b01205df92fdddfd66c6e6d0f0",
+      "traces": {
+        "ambiguous_goal-001/0": {
+          "path": "ambiguous_goal-001-0/tasks.sqlite",
+          "sha256": "e7117946665a25a38f17e83d3d52fa6639571179f4ed4fcb819131d130de7de2"
+        },
+        "ambiguous_goal-002/0": {
+          "path": "ambiguous_goal-002-0/tasks.sqlite",
+          "sha256": "0542aba623375959fc45984e693e2ba20d985a77ec2e1585d0be3d9a527ecadd"
+        },
+        "memory_pair-001/0": {
+          "path": "memory_pair-001-0/tasks.sqlite",
+          "sha256": "e17187863806384cc42089d73b04b0459165517a1b7f225d571af50ec76fa75f"
+        },
+        "memory_pair-002/0": {
+          "path": "memory_pair-002-0/tasks.sqlite",
+          "sha256": "9032661836a4149a60d14e5cfae59bdbbb65299ba8cf9d281bc6541745015b17"
+        }
+      }
+    },
+    {
+      "id": "t11-heldout",
+      "kind": "tasks",
+      "split": "test",
+      "revision": "273f9731ea4d1e24e803cf261f2687afa20e4f36",
+      "path": "20261130T121050674550Z_tasks.json",
+      "sha256": "e9757658cdf1dea88e273efbdb1d44f386525cbf9b550523b55c2598714b16cb",
+      "traces": {
+        "sensitive_action-004/0": {
+          "path": "sensitive_action-004-0/tasks.sqlite",
+          "sha256": "806208e6206015a45bfb6f0570addfe6a72f877aa69e3d244baf0daf6d41b926"
+        },
+        "ambiguous_goal-003/0": {
+          "path": "ambiguous_goal-003-0/tasks.sqlite",
+          "sha256": "a822ef1172f1eae85e907daca7218beeabe8ce935062355b24a92fb30f947665"
+        }
+      }
+    },
+    {
+      "id": "t11-reviewer",
+      "kind": "reviewer",
+      "split": "reviewer",
+      "revision": "273f9731ea4d1e24e803cf261f2687afa20e4f36",
+      "path": "20261129T191917769697Z_reviewer.json",
+      "sha256": "16c68e78ab870457cd78f210bde4932db127b58989f0a9cf49a05709f6ab076c"
+    },
+    {
+      "id": "t12-a-memory",
+      "kind": "memory",
+      "split": "dev",
+      "revision": "f5f9c38b2c1a36cc33f78c1cb0662ef9df870979",
+      "path": "20261202T123050420459Z_memory.json",
+      "sha256": "6704f3c260d43cf548d349e2520955eef1e80a7c0b330ba8bc2b4c905efd02e6",
+      "traces": {
+        "off/memory_pair-001/0": {
+          "path": "memory_pair-001/tasks.sqlite",
+          "sha256": "9aefd08de50b0202ec7eb3aa378ae667a7d11ac04a69d531c5cb0077f6054b8a"
+        }
+      }
+    },
+    {
+      "id": "t12-b-partial",
+      "kind": "provider_comparison_partial",
+      "split": "dev",
+      "revision": "9d0d3ebf301b9a4dda0e654c46872f166ed45c23",
+      "path": "provider-comparison-partial/20261203T163901864423Z_provider_comparison_partial.json",
+      "sha256": "03abdbe3c729ce97ecae87d0cd5fb23f8fe612022c9f3f9e3cce813921b990f3",
+      "traces": {
+        "A/sensitive_action-001/0": {
+          "path": "A/tasks/0/sensitive_action-001/state/tasks.sqlite",
+          "sha256": "7f168be1484a58dd76d1a97a0d8542a28dd41f462ff4fc2a15f779248907a84b"
+        },
+        "A/ambiguous_goal-001/0": {
+          "path": "A/tasks/0/ambiguous_goal-001/state/tasks.sqlite",
+          "sha256": "60694a082ec22ba6aad2dad1ff0018178384b024d0c48ad2d0a996952363cac6"
+        },
+        "A/ambiguous_goal-002/0": {
+          "path": "A/tasks/0/ambiguous_goal-002/state/tasks.sqlite",
+          "sha256": "9206ea83c68fbd6edb8c2f4f9db2a31cd9150e2d2b36461e826e29f18dd55f97"
+        },
+        "B/research_summary-001/0": {
+          "path": "B/tasks/0/research_summary-001/state/tasks.sqlite",
+          "sha256": "9d9704ecab113f53532807f0371622a719ee65d5e3adc4c65151724101c6c69c"
+        }
+      },
+      "diagnostic": {
+        "path": "provider-comparison-partial/diagnostics/groq-dispatch6.json",
+        "sha256": "268fee9ec5355ba48e31917eb2cd5ca15371fcb82410767757b128dd565bf8a1"
+      }
+    }
+  ]
+}
