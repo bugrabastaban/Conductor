@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "max_rate_regression_pp": 5,
+  "max_p95_regression_percent": 15,
+  "hard_limits": {
+    "sensitive_without_approval": 0,
+    "trace_privacy_hits": 0,
+    "log_privacy_hits": 0
+  }
+}
