@@ -385,3 +385,16 @@
 - The owner confirmed that all GitHub Actions CI checks passed and a fresh GitHub clone passed `make setup`, `make up` and `make demo`.
 - The owner completed browser approval. Task `8e47f5e0-9465-478b-8f6c-f3e8435cc71e` completed and returned the correct showcase recommendation. [Verification guide](t13-verification.md)
 - T13 is accepted and closed. Live p95 cost and duration remain deferred to manual evaluation, and the owner-approved T12-B partial provider comparison exception still applies.
+
+
+### T14 portfolio README
+
+- Drafted the portfolio README with the credential-free showcase, architecture, command reference, screenshot checklist, security boundaries and results grouped by evaluation cohort.
+- Verified 19 reported rates and their Wilson intervals, eight p95 values and sample sizes, adoption deltas, safety counters and provider coverage against committed reports. Checked relative links, PowerShell syntax, Make targets and Compose configuration, and parsed the flowchart with the local Mermaid bundle. Existing T13 runtime verification applies.
+- Owner review, real screenshot capture and acceptance remain pending. No live provider requests were made. [README](../README.md)
+
+### T14 final README polish
+
+- Completed the README with the portfolio introduction, feature summary, stack badges and owner-captured screenshots. The live run appears once near the top, and the gallery captions describe the actual views.
+- Verified all six PNGs, README image references and relative links. The captures show a reserved example email address and a demo user label. Visual review found no visible credentials or personal information. The setup, commands, architecture, evaluation evidence and security guidance match the audited draft.
+- T14 documentation is complete and ready for owner review before commit. [README](../README.md)
