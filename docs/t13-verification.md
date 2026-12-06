@@ -35,4 +35,8 @@ docker compose -p conductor-showcase -f docker-compose.yml -f docker-compose.dem
 make down
 ```
 
-**CI acceptance remains pending.** The offline CI check verifies all eight frozen task outcomes and the native task runner exit of 2. It also checks standalone Reviewer replay and comparable regression metrics. Live p95 cost and duration are deferred to manual evaluations. [Replay evidence](../tests/fixtures/ci-replay/README.md)
+## Owner acceptance
+
+The owner confirmed that all GitHub Actions CI checks passed and that a fresh GitHub clone passed `make setup`, `make up` and `make demo`. The owner approved the action in the browser. Showcase task `8e47f5e0-9465-478b-8f6c-f3e8435cc71e` completed and returned the correct recommendation. T13 is accepted.
+
+The offline CI check verifies all eight frozen task outcomes and the native task runner exit of 2. It also checks standalone Reviewer replay and comparable regression metrics. Live p95 cost and duration remain deferred to manual evaluations. The owner-approved T12-B partial provider comparison exception still applies. [Replay evidence](../tests/fixtures/ci-replay/README.md)

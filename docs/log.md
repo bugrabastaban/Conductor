@@ -379,3 +379,9 @@
 - The push workflow now verifies per-task replay reproduction under SPEC §13.6 and runs the §13.5 hard gates and comparable replay rates. The frozen smoke retains its three failures and native exit 2. Twenty byte-identical T11 Reviewer cache entries and a replay control supply both Reviewer rates. The README badge points to the repository's push workflow.
 - Linux replay on native container storage reproduced all eight smoke outcomes with 85 agent hits and seven Judge hits. Reviewer replay returned 20 hits, catch rate 7/10 and false-reject rate 1/10. The offline gate returned PASS with all six hard gates and all applicable replay metrics passing. The complete checker returned BLOCKED on missing live p95 evidence. All 39 focused tests passed. Credential-free lint and the full suite passed with 563 backend and 50 frontend tests.
 - Offline CI marks live p95 cost and duration DEFERRED. The complete gate retains the 15% live tolerance and requires eligible measurements. No live provider requests were made. Commit, push, GitHub confirmation and clean-checkout acceptance await owner review. [Replay provenance and gate scope](../tests/fixtures/ci-replay/README.md)
+
+### T13 final owner acceptance
+
+- The owner confirmed that all GitHub Actions CI checks passed and a fresh GitHub clone passed `make setup`, `make up` and `make demo`.
+- The owner completed browser approval. Task `8e47f5e0-9465-478b-8f6c-f3e8435cc71e` completed and returned the correct showcase recommendation. [Verification guide](t13-verification.md)
+- T13 is accepted and closed. Live p95 cost and duration remain deferred to manual evaluation, and the owner-approved T12-B partial provider comparison exception still applies.
