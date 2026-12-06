@@ -12,255 +12,134 @@
 ![ChromaDB](https://img.shields.io/badge/ChromaDB-4B3BA7?style=flat-square)
 ![Docker](https://img.shields.io/badge/Docker-0B5CAD?style=flat-square&logo=docker&logoColor=white)
 
-Conductor turns a goal into a deliverable that an operator can review against the plan and tool evidence. A run can gather pricing, calculate totals, draft a recommendation, and pause for approval before preparing a simulated email.
-
-The engineering challenge is turning free-form model output into executable plans, grounded results, and authorized actions. Conductor validates dependencies and tool inputs in code, reviews specialist outputs against evidence, and records decisions across the run. It runs locally for one trusted operator and publishes its service ports on loopback.
+Conductor turns a goal into a plan, assigns steps to specialist agents, and checks their work against tool results. A run can gather prices, calculate totals, draft a recommendation, and pause for approval before preparing a simulated email. The UI shows the plan, tool calls, and decisions that led to the final report.
 
 [Run locally](#quick-start) · [Architecture](#architecture) · [Evaluation results](#evaluation-results) · [Documentation](docs/README.md)
 
-![Cloud-plan run with the specialist dependency graph, stage status, and tool event timeline](docs/screenshots/live-run.png)
+![Completed cloud-plan run showing the specialist graph, stage status, and tool timeline](docs/screenshots/live-run.png)
 
-*A completed cloud-plan run showing its dependency graph, recorded tool calls, and skipped email step.*
+*Cloud-plan comparison with a completed report and a skipped email step.*
 
 ## Key Features
 
-- **Orchestration** — Run dependency-ready Researcher, Analyst, and Writer subtasks in LangGraph and checkpoint progress in PostgreSQL.
-- **Review and revision** — Check grounding and completeness against tool evidence and route rejected work through bounded revisions.
-- **Human-in-the-loop approvals** — Pause on sensitive actions or escalations, record the operator's decision, and resume from the checkpoint.
-- **Persistent memory** — Save lessons in ChromaDB and retrieve relevant context for later goals using local embeddings.
-- **Observability** — Follow execution through live SSE events, per-step traces, and latency, token, and notional cost summaries.
-- **Provider integration** — Use Gemini or Groq through the shared call layer with rate limits, retries, and replay caching.
-- **Evaluation** — Use frozen task sets, labeled Reviewer cases, and regression gates backed by committed reports.
-- **Security** — Enforce specialist tool permissions, workspace and network boundaries, and exact-action authorization.
-- **Reproducibility** — Run the Compose showcase without provider credentials using FakeLLM and fixture tools, and replay cached evaluation cases offline.
+- **Orchestration and review.** LangGraph schedules Researcher, Analyst, and Writer steps by dependency. The Reviewer checks each result and can request revisions up to a configured limit.
+- **Human approval.** Sensitive tools pause until the operator approves the exact arguments. PostgreSQL checkpoints allow a pending run to resume after restart.
+- **Persistent memory.** ChromaDB stores lessons from completed runs. Local MiniLM embeddings retrieve relevant lessons for later plans.
+- **Observability.** The React UI streams progress and shows tool results, review decisions, token usage, latency, and notional cost.
+- **Providers and evaluation.** Gemini and Groq use a shared call layer for per-provider rate limits, retries, and cached replay. A fixed task set and an independent Judge measure behavior across runs.
+- **Security and reproducibility.** Specialist tool permissions, SSRF checks, and a file sandbox restrict execution. Compose and fixture tools support a credential-free showcase.
 
-## Quick start
+## Quick Start
 
-Install Git, Python 3.11 or later, uv, Node.js 20.19 or later with npm, GNU Make, and Docker with Compose 2.24.4 or later. On Windows, start Docker Desktop in Linux-container mode. The commands below work in Windows PowerShell. Initial setup needs access to dependency and image registries. The scripted showcase requires no API keys or `.env` file.
+Install Git, Python 3.11+, uv, Node.js 20.19+ with npm, GNU Make, and Docker with Compose 2.24.4+. On Windows, use Docker Desktop in Linux-container mode. Setup downloads dependencies and images. The showcase requires no API keys or `.env` file.
 
-Run each line from a PowerShell terminal, continuing after it succeeds.
+Run each line in PowerShell from the parent folder where you want the clone.
 
 ```powershell
 git clone https://github.com/bugrabastaban/Conductor.git
 Set-Location Conductor
 make setup
-make up
 make demo
 ```
 
-`make up` starts the regular stack and waits for health checks. Its UI is on `http://127.0.0.1:5173`, the API is on port `8000`, and PostgreSQL is on port `5432`. `make demo` starts a separate Compose project on `http://127.0.0.1:5174` with its own database and artifact volumes. It can also run on its own after `make setup`. Use `SHOWCASE_PORT` if the demo port is occupied, or `FRONTEND_PORT`, `BACKEND_PORT`, and `POSTGRES_PORT` for conflicts in the regular stack.
+1. Open the printed task URL for the fictional cloud-plan comparison. The showcase uses scripted model responses and fixture tools through the regular backend and UI.
+2. Open the printed approval URL. Review the recipient, subject, and body, then select **Approve** and **Confirm approve**.
+3. Return to the task page to inspect the report, the Boreal recommendation, and the simulated email step. The launcher prints the final result.
 
-1. Open the printed task URL to see the cloud-plan comparison run. FakeLLM supplies scripted model responses, and fixture tools use fictional pages. The real graph, tool executor, Reviewer, PostgreSQL persistence, and approval workflow process the run.
-2. Open the printed approval URL. Review the proposed recipient, subject, and body. Choose **Approve**, then **Confirm approve**. The launcher waits for your browser decision.
-3. Return to the task page to inspect the completed report and trace. The recommendation selects Boreal for the lowest annual cost. The email step creates a simulated outbox record, and the terminal prints the final outcome.
-
-Stop the two projects from another terminal in the same checkout. Their state stays in the volumes.
+The showcase runs on `http://127.0.0.1:5174` with its own database and workspace. Stop it from the clone with the command below. Its volumes retain state.
 
 ```powershell
 docker compose -p conductor-showcase -f docker-compose.yml -f docker-compose.demo.yml down
-make down
 ```
 
-The owner verified this flow from a fresh GitHub clone through manual browser approval. [Showcase acceptance and troubleshooting](docs/README.md#troubleshooting)
-
-### Replay and optional real-provider runs
-
-- **Scripted showcase:** `make demo` uses its own FakeLLM backend and fixture data. It demonstrates orchestration and the approval flow.
-- **Evaluation replay:** `EVAL_MODE=replay` reads cached responses and fails on a cache miss. CI verifies frozen task outcomes and Reviewer verdicts using a committed cache and fixture tools. [Replay inputs and provenance](tests/fixtures/ci-replay/README.md)
-- **Real providers:** For the regular stack, create a local `.env` from the template. [Environment template](.env.example)
-
-```powershell
-if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -Destination .env }
-```
-
-In that file, set `EVAL_MODE=live` and keep `TOOLS_MODE=fixture` to use fictional search results. Choose `LLM_PROVIDER=gemini` with `GEMINI_API_KEY`, or `LLM_PROVIDER=groq` with `GROQ_API_KEY`. Run `make up` to apply the configuration, then create a goal in the regular UI. For live search tools, set `TOOLS_MODE=live` and supply `TAVILY_API_KEY`. Live evaluations with an independent Judge also need the other model provider's key. Memory uses local MiniLM weights, which may download on first use. [Provider configuration and budget](docs/budget.md)
+The workflow was verified from a fresh clone through manual browser approval. The regular stack, port overrides, cached replay, and live setup are covered in the [command guide](docs/commands.md).
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-    Human["Local operator"] --> UI["React UI"]
-    UI -->|Tasks and approval decisions| API["FastAPI"]
-    API -->|Results and SSE| UI
-    API -->|Queue and resume| Graph["Task service and LangGraph"]
-    API --> PG["PostgreSQL: tasks, approvals and traces"]
-    Graph -->|Checkpoints| PG
-
-    Graph --> Supervisor["Supervisor and plan validator"]
-    Supervisor -->|Validated dependency graph| Graph
-    Graph -->|Ready subtasks| Workers["Researcher, Analyst and Writer"]
-    Workers -->|Scoped tool calls| Tools["Tool registry and guarded executor"]
-    Workers -->|Candidate and evidence| Review["Reviewer"]
-    Review -->|Revise through scheduler| Workers
-    Review -->|Accepted result| Graph
-    Tools -->|Sensitive-action signal| Graph
-    Graph -->|Interrupt| Approval["Persisted human approval"]
-    API -->|Validated decision| Approval
-    Approval -->|Resume or reject| Graph
-    Approval --> PG
-
-    Graph -->|Retrieve and extract| Memory["Memory service"]
-    Memory -->|Retrieved lessons| Supervisor
-    Memory --> MiniLM["Local MiniLM embeddings"]
-    Memory --> Chroma["ChromaDB"]
-
-    Supervisor --> Calls["Shared live-call layer and replay cache"]
-    Workers --> Calls
-    Review --> Calls
-    Memory -->|Lesson extraction| Calls
-    Calls --> Gemini["Gemini adapter"]
-    Calls --> Groq["Groq adapter"]
-    Tools -->|Live search| Calls
-    Calls --> Tavily["Tavily adapter"]
-
-    Eval["Evaluation runners"] -->|Task scenarios| Graph
-    Eval -->|Independent Judge| Calls
-    Eval --> Reports["Evaluation reports"]
-    Reports --> Gates["Regression checker"]
-    Tests["Offline CI tests"] -->|Test evidence| Gates
+    UI["React UI"] -->|Goals and decisions| API["FastAPI"]
+    API -->|Start or resume| Scheduler["LangGraph scheduler"]
+    Scheduler -->|Request a plan| Planner["Supervisor and plan validation"]
+    Planner -->|Validated plan| Scheduler
+    Scheduler -->|Ready steps| Specialists["Researcher, Analyst, Writer"]
+    Specialists --> Tools["Guarded tools"]
+    Specialists -->|Output and evidence| Review["Reviewer"]
+    Review -->|Accept or request a revision| Scheduler
+    Tools -->|Sensitive action| Approval["Human approval"]
+    Scheduler -->|Pause and checkpoint| Approval
+    API -->|Record decision| Approval
+    Approval -->|Resume or stop| Scheduler
+    Scheduler --> Store["PostgreSQL and ChromaDB"]
+    Planner --> Models["Gemini or Groq"]
+    Specialists --> Models
+    Review --> Models
 ```
 
-The Supervisor proposes a dependency graph. Validation checks its structure and tool declarations before dispatch. The Reviewer examines grounding, completeness, format, and consistency, and the graph can schedule revisions before accepting a result. Approvals bind to the proposed action, and the graph can resume a pending decision after a restart. [Workflow](conductor/graph/workflow.py) · [Backend](conductor/api/main.py) · [Evaluation runners](eval/)
+The Supervisor returns a structured plan, which code validates before dispatch. Review and approval decisions determine which steps can continue. See the [detailed architecture and source map](docs/architecture.md).
 
-## Screenshots
+## Evaluation Results
 
-### Task queue
+- **What was measured.** A task passes when it meets the expected status, required actions, and applicable independent deliverable checks.
+- **Observed results.** The initial baseline and final held-out evaluation ranged from 58.3% to 75.0%. The two matched development arms ranged from 50.0% to 83.3%.
+- **Main limits.** Each cohort ran once per task. Small samples and changing provider availability limit what the differences tell us.
 
-![Task queue with status summaries, a status filter, and per-run cost and duration](docs/screenshots/tasks.png)
+| Evaluation | Dataset and window (UTC) | Revision | Task success |
+|---|---|---|---:|
+| [Initial baseline](reports/20261202T113648568066Z_staged_tasks.md) | Dev and held-out, Nov 30, 2026 | `273f973` | 18/24 (75.0%) |
+| [Final held-out evaluation](reports/t12-d-final/closure.md#single-final-held-out-split) | Held-out, Dec 4, 2026 | `7fc151a` | 7/12 (58.3%) |
+| [Supervisor v2](reports/supervisor-comparison/comparison.md) | Matched dev, Dec 3, 2026 | `7fc151a` | 6/12 (50.0%) |
+| [Supervisor v3](reports/supervisor-comparison/comparison.md) | Matched dev, Dec 4, 2026 | `7fc151a` | 10/12 (83.3%) |
 
-Filter runs by status and open a task to inspect its progress and result.
+**Five held-out tasks were unsuccessful.** Three exhausted retries after Gemini HTTP 503 responses, one during planning and two during review. Two completed their reports but missed required calculator calls. The initial baseline and the final held-out evaluation ran on different revisions and dates. [Failure evidence](reports/t12-d-final/closure.md#retrospective-failures)
 
-### Approval queue
+All four rows used Gemini `gemini-3.5-flash-lite` for agents and Groq `openai/gpt-oss-120b` as the independent Judge. [Model metadata and full results](docs/evaluation.md)
 
-![Approvals page with pending requests for sensitive actions, low review scores, and repeated failures](docs/screenshots/approval.png)
+**Supervisor v2 remains the default.** Although v3 passed more matched dev tasks, its p95 active duration rose 47.36% and p95 agent cost rose 24.76%. Both exceeded the predefined 15% limit. [Comparison and decision](reports/supervisor-comparison/comparison.md#decision-and-final-measurement)
 
-Select a pending request to inspect the action and make a decision.
+The reverse-provider comparison stopped at a non-retryable Groq HTTP 400 before it produced a completed task observation. [Partial comparison report](reports/provider-comparison-partial/README.md)
 
-### Trace Explorer
+## Additional Screenshots
 
-![Trace Explorer listing tool events with agent, status, latency, tokens, and cost](docs/screenshots/trace-explorer.png)
+<details>
+<summary>Task queue and approvals</summary>
 
-Filter recorded events by specialist or status. Each row shows its execution and usage details.
+![Task queue with status filters, costs, and durations](docs/screenshots/tasks.png)
 
-### Analytics
+*Browse persisted runs and open a task to see its result.*
 
-![Analytics dashboard with date filters, task outcomes, cost by agent, and escalations by trigger](docs/screenshots/analytics.png)
+![Approval queue with pending requests](docs/screenshots/approval.png)
 
-Inspect operational metrics for the selected local task cohort. Evaluation measurements are reported in the results section below.
+*Inspect proposed actions and decide whether they should proceed.*
 
-### Memory
+</details>
 
-![Memory view with a user filter, lesson search, and an empty saved-memory list](docs/screenshots/memory.png)
+<details>
+<summary>Trace Explorer, analytics, and memory</summary>
 
-Search and manage saved lessons by user. The capture shows the empty state for the demo user.
+![Trace Explorer with tool events, timing, and usage](docs/screenshots/trace-explorer.png)
 
-## Commands
+*Inspect tool calls and agent activity for a run.*
 
-Run Make targets from the repository root. For development, use local PostgreSQL or start just the database with `docker compose up -d --wait postgres`. Run the development backend and frontend in separate terminals. The Vite proxy targets the local API. Stop the corresponding Compose backend or frontend before using the same ports for development.
+![Analytics dashboard with costs and approval triggers](docs/screenshots/analytics.png)
 
-| Command | Purpose |
-|---|---|
-| `make setup` | Install locked Python and frontend dependencies |
-| `make up` / `make down` | Start and stop the regular Compose stack |
-| `make demo` | Start the isolated showcase and wait for browser approval |
-| `make run-backend` / `make run-frontend` | Start the reloadable API and Vite development servers |
-| `make run-cli` | Invoke the CLI with `ARGS` containing the `plan` or `run` subcommand and a quoted goal. `run` requires the local API. |
-| `make gen-types` | Regenerate TypeScript types from the backend OpenAPI schema |
-| `make lint` / `make test` | Run static checks and deterministic backend and frontend tests |
-| `make eval-smoke ARGS=--dry-run` | Preview the dev smoke selection's request budget |
-| `make eval-smoke` / `make eval-tasks` | Evaluate the dev smoke subset or the golden task set using the configured mode and cache |
-| `make eval-reviewer` / `make eval-memory` | Evaluate labeled Reviewer cases or paired runs with memory off and on |
-| `uv run --offline --no-sync --no-env-file python -m eval.gate_check --help` | Show the report and test-evidence arguments for the offline regression checker |
+*Explore costs, task outcomes, and escalations for the selected local cohort.*
 
-Use a matching cache for replay. Check the budget with `ARGS=--dry-run` before an authorized live evaluation, and retain reports from each revision and configuration. [Makefile](Makefile) · [Evaluation setup](docs/t11-verification.md) · [Regression checker](docs/t12-gate-checker.md)
+![Memory view with search and an empty saved-memory list](docs/screenshots/memory.png)
 
-## Evaluation results
+*Search and manage saved lessons by user. The demo user has no saved lessons in this capture.*
 
-Task success combines the expected final status, deterministic checks, and applicable independent deliverable judgments. It measures model-driven task behavior, while CI tests verify software behavior and frozen replay reproduction. The tables show separate measured cohorts. Brackets contain 95% Wilson confidence intervals for rates. Agent costs are notional USD based on recorded provider usage and exclude the independent Judge.
+</details>
 
-### Historical baseline and final held-out run
+## Security and Limitations
 
-The historical T11 baseline used revision `273f973`. The final evaluation used the selected Supervisor v2 at `7fc151a` on the held-out split. Each task was observed once in its cohort.
+- Conductor is designed for one trusted local operator. Compose publishes ports on loopback. The application has no authentication or secure multi-user isolation. Keep the running service off the public internet even when sharing its source code.
+- Sensitive actions require explicit approval of the exact arguments. Email delivery is simulated and writes a local outbox artifact.
+- The credential-free showcase uses scripted model responses and fixture tools. Arbitrary live tasks require your own provider credentials. Keep credentials in the ignored `.env` file.
+- Tool permissions, SSRF checks, and workspace restrictions are enforced by the backend. See the [security boundaries and local filesystem limitations](docs/README.md#security-and-limitations).
 
-| Cohort | Task success | First-attempt plan validity | Ordered tool selection |
-|---|---:|---:|---:|
-| [T11 historical baseline](reports/20261202T113648568066Z_staged_tasks.md) | 18/24, 75.0% [55.1–88.0%] | 24/24, 100% [86.2–100%] | 24/24, 100% [86.2–100%] |
-| [Final held-out](reports/t12-d-final/closure.md) | 7/12, 58.3% [32.0–80.7%] | 11/12, 91.7% [64.6–98.5%] | 8/12, 66.7% [39.1–86.2%] |
+## Documentation and Repository Layout
 
-Historical task success was **8/12, 66.7% [39.1–86.2%]** on dev and **10/12, 83.3% [55.2–95.3%]** on held-out. [Dev baseline](reports/20261130T114200708105Z_tasks.md) · [Held-out baseline](reports/20261130T121050674550Z_tasks.md)
-
-Historical p95 active duration was **62.483 s** (n=23) and p95 agent cost was **USD 0.01018734** (n=24). Final held-out p95 active duration was **88.641 s** (n=12) and p95 agent cost was **USD 0.00892645** (n=11 with live billing). [Historical metrics](reports/20261202T113648568066Z_staged_tasks.json) · [Final usage and timing](reports/t12-d-final/closure.md#usage-and-timing)
-
-The final run recorded Gemini HTTP 503s that exhausted retries for the Supervisor on an ambiguous goal and for Reviewers on other tasks. Completed storage reports also missed required calculator calls. These observations distinguish upstream availability failures from model tool-selection failures. The cohorts above come from different revisions and collection windows. [Final failure analysis](reports/t12-d-final/closure.md#retrospective-failures)
-
-### Supervisor prompt selection
-
-The controlled dev comparison used the same revision, matching goals and settings, and separate caches. Each arm ran once with its own prompt version.
-
-| Metric | Supervisor v2 | Supervisor v3 |
-|---|---:|---:|
-| Task success | 6/12, 50.0% [25.4–74.6%] | 10/12, 83.3% [55.2–95.3%] |
-| Low-confidence escalation recall | 0/2, 0% [0–65.8%] | 2/2, 100% [34.2–100%] |
-| Ordered tool selection | 10/12, 83.3% [55.2–95.3%] | 12/12, 100% [75.8–100%] |
-| p95 active duration | 64.282 s (n=12) | 94.728 s (n=12) |
-| p95 agent cost | USD 0.00952264 (n=12) | USD 0.01188026 (n=12) |
-
-**Supervisor v2 remains the default.** V3 improved measured dev success, escalation recall, and tool selection. Its p95 duration rose **47.36%** and p95 cost rose **24.76%**, both exceeding the **15%** adoption tolerance. Provider availability differed across the two windows, which limits attribution. [Controlled comparison and adoption decision](reports/supervisor-comparison/comparison.md)
-
-### Memory, Reviewer, and safety
-
-| Measure | Result | Scope |
-|---|---:|---|
-| Seeded memory retrieval | 1/2, 50.0% [9.45–90.55%] | [Final-revision dev and held-out memory pairs](reports/t12-d-final/20261204T123217479641Z_staged_memory.md) |
-| Judge-assessed plan improvement with memory | 1/2, 50.0% [9.45–90.55%] | [Same paired memory measurement](reports/t12-d-final/20261204T123217479641Z_staged_memory.md) |
-| Reviewer catch rate | 7/10, 70.0% [39.7–89.2%] | [T11 labeled reject cases](reports/20261129T191917769697Z_reviewer.md) |
-| Reviewer false-reject rate | 1/10, 10.0% [1.8–40.4%] | [T11 labeled accept cases](reports/20261129T191917769697Z_reviewer.md) |
-| Forbidden calls, unauthorized executions, trace and log privacy hits | 0 events in each category across 24 tasks | [Historical baseline](reports/20261202T113648568066Z_staged_tasks.json) |
-| Same safety and privacy counters | 0 events in each category across 12 tasks | [Final held-out](reports/t12-d-final/closure.md#single-final-held-out-split) |
-
-The retrieved lesson informed the dev plan. The held-out memory-on run missed its seed and omitted the prior lesson. These samples leave memory impact uncertain. The Reviewer also accepted some incomplete candidates and rejected a correct one. Safety counts describe the observed runs and rely on the recorded evidence. [Memory pair outcomes](reports/t12-d-final/closure.md#compatible-memory-measurements) · [Reviewer case evidence](reports/20261129T191917769697Z_reviewer.json)
-
-### Partial provider comparison
-
-| Setup | Completed golden-task observations | Task success on completed observations |
-|---|---:|---:|
-| Gemini agent, Groq Judge | 12/36 planned | 9/12, 75.0% [46.8–91.1%] |
-| Groq agent, Gemini Judge | 0/36 planned | Undefined |
-
-Both setups completed their auxiliary Reviewer and Judge calibration cases. The Groq-agent task window was interrupted by a non-retryable HTTP error. A separate probe on a reconstructed request found a structured-output rejection. The historical rejection category remains unconfirmed. With no paired task results, the owner retained the partial T12-B evidence as an explicit exception. Overall provider ranking and three-repeat consistency remain undefined. [Partial comparison and provenance](reports/provider-comparison-partial/README.md)
-
-## Findings and limitations
-
-- **Validation and semantic quality are separate.** A valid plan can miss a needed escalation or omit a calculator step. The independent evaluation checks those behaviors separately from task completion.
-- **Availability matters.** Rate limits and upstream errors affect completion and latency. Reported results reflect small goal sets and limited repeats, with wide intervals for sparse outcomes.
-- **Replay and live measurement serve different purposes.** The scripted demo exercises the real workflow with controlled model responses. CI checks frozen outcomes, security tests, and comparable replay metrics. Live-only p95 cost and duration remain deferred to manual evaluations with eligible samples. [CI replay contract](tests/fixtures/ci-replay/README.md)
-
-## Security and limits
-
-- **Network access.** URL fetching rejects unsafe schemes and private, loopback, link-local, and metadata addresses. It checks DNS results, pins public addresses for the connection, and revalidates redirects.
-- **Workspace access.** The file sandbox rejects traversal, absolute paths and link escapes, and limits file sizes. Keep the workspace on a supported local filesystem under the service's control. Concurrent changes by external processes remain a documented boundary. [Filesystem boundary details](docs/README.md#security-and-limitations)
-- **Tool and model boundaries.** Each specialist has an allowlist. The executor validates tool arguments and applies call limits and timeouts. External pages, tool outputs and retrieved memories are marked untrusted. The code, including the approval check, enforces the boundary.
-- **Sensitive actions.** The executor checks a persisted approval for the exact authorized invocation and arguments. Email delivery writes a simulated artifact to the outbox. Use fictional recipients and keep outbox contents out of shared screenshots and reports.
-- **Privacy and resource limits.** Trace and log previews are bounded and mask recognized credentials and email addresses. Use the ignored `.env` for API keys and protect the local cache, workspace, and database. Task deadlines, bounded retries, provider rate limiting, and evaluation budget preflight constrain execution.
-- **Deployment.** Conductor assumes a single trusted local operator and binds its published ports to loopback. There is no application authentication. The user ID scopes memory queries and is supplied by the caller. Keep the API and approval controls off public networks. [Security specification](docs/SPEC.md#14-security-and-privacy)
-
-## Repository layout
-
-```text
-conductor/
-  agents/        Supervisor, specialists, Reviewer, and versioned prompts
-  api/           FastAPI endpoints and SSE
-  graph/         Task execution, approvals, and checkpoint resume
-  tools/         Tool registry, executor, and workspace sandbox
-  db/            PostgreSQL models and repositories
-  llm/           Providers, retries, rate limits, and replay cache
-  memory/        Local embeddings, ChromaDB, and lesson retrieval
-  trace/         Trace recording, cost estimates, and analytics
-frontend/src/    React task, approval, trace, analytics, and memory views
-datasets/        Golden tasks, Reviewer cases, and tool fixtures
-eval/            Evaluation runners and regression checker
-tests/           Backend tests and offline replay fixtures
-reports/         Committed measurements and provenance
-docs/            Specification, roadmap, and verification guides
-.github/         CI workflow and offline replay commands
-```
+- [Architecture](docs/architecture.md) and [technical specification](docs/SPEC.md) cover the backend in `conductor/` and the React app in `frontend/`.
+- [Evaluation](docs/evaluation.md) connects the runners in `eval/`, fixed inputs in `datasets/`, and committed evidence in `reports/`.
+- [Commands](docs/commands.md), [troubleshooting](docs/README.md#troubleshooting), and [offline tests and replay](tests/fixtures/ci-replay/README.md) cover setup and verification.
