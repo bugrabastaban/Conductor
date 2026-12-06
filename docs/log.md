@@ -365,3 +365,10 @@
 - The owner approved Phase 4 and the local scripted browser demo. The browser resolved the approval with decision Approve. Task `7229f76a-80b8-4840-b50f-cc9a7af78061` completed and returned the correct cloud plan recommendation and annual costs.
 - The owner accepted the existing verification, including lint, 546 backend tests, 50 frontend tests, the frontend build and isolated Compose checks. No additional tests, evaluations or live provider requests were made for this commit.
 - GitHub repository creation, green CI acceptance, the README CI badge and clean-checkout acceptance remain pending. The recorded smoke failures and missing Reviewer and live p95 evidence still block green CI. [Acceptance procedure](t13-verification.md)
+
+
+### T13 GitHub CI frontend follow-up
+
+- The first GitHub run passed 546 backend tests and failed the approval preview visibility assertion. Reproduced the failure on Linux with Node 22.14.0. The preview was already mounted while its animated parent had opacity zero. The test now waits for the existing visibility assertion before clicking Confirm modify.
+- In a network-disabled Linux container, all 14 approval tests and all 50 frontend tests passed, and the production build succeeded. A temporary probe observed the initial zero opacity and the transition to visible content. Credential-free `make lint` and `make test` also passed in an isolated checkout with 546 backend and 50 frontend tests.
+- The GitHub repository exists. The frontend fix awaits owner review and a GitHub rerun. CI acceptance, the badge and clean-checkout acceptance remain pending. The recorded replay failures and unavailable gate evidence still apply.

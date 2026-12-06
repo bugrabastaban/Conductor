@@ -79,7 +79,7 @@ it("keeps the proposal and replacement separate and validates JSON and arguments
   fireEvent.change(field, { target: { value: JSON.stringify(replacement) } });
   await user.click(screen.getByRole("button", { name: "Review changes" }));
   const dialog = await screen.findByRole("dialog", { name: "Confirm modification" });
-  expect(within(dialog).getByText(/replacement@example.invalid/)).toBeVisible();
+  await waitFor(() => expect(within(dialog).getByText(/replacement@example.invalid/)).toBeVisible());
   await user.click(within(dialog).getByRole("button", { name: "Confirm modify" }));
   expect(await screen.findByText("Approved replacement")).toBeInTheDocument();
   expect(screen.getByText(/fixture@example.invalid/)).toBeInTheDocument();
