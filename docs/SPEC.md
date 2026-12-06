@@ -299,7 +299,7 @@ The summary also returns `latency_by_event_type` entries with `event_type`, `p50
 
 ## 11. Frontend
 
-Stack in AGENTS.md section 3. Desktop first (usable at 1024 px and wider). English copy.
+The frontend uses Node 20+, Vite, React 18, TypeScript in strict mode, Tailwind CSS, and shadcn/ui. React Flow renders graphs, Recharts renders charts, TanStack Query manages data fetching, and Framer Motion handles animation. API types come from the backend OpenAPI schema via `openapi-typescript`. Frontend checks use Vitest, Testing Library, and ESLint. Desktop first (usable at 1024 px and wider). English copy.
 
 ### 11.1 Screens
 

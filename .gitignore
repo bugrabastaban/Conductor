@@ -11,3 +11,21 @@ __pycache__/
 node_modules/
 dist/
 workspace/
+
+# Local development history and exploratory scripts
+/AGENTS.md
+/docs/TASKS.md
+/docs/log.md
+/docs/spikes.md
+/docs/t01-verification.md
+/docs/t02-verification.md
+/docs/t03-verification.md
+/docs/t04-verification.md
+/docs/t05-verification.md
+/docs/t07-verification.md
+/docs/t08-verification.md
+/docs/t09-verification.md
+/docs/t10-verification.md
+/docs/t11-record-review.md
+/docs/t13-verification.md
+/spikes/

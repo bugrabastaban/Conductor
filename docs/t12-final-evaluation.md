@@ -4,10 +4,10 @@ The owner retained Supervisor v2. V3 remains selectable for experiments. Final e
 
 ## Restore each PowerShell 5.1 session
 
-Run these single-line commands in a new terminal for either window. The original dotenv file is used in place. Use the two prepared checkouts below.
+Run these single-line commands from the main checkout in a new terminal for either window. The original dotenv file is used in place. Use the two prepared checkouts below.
 
 ```powershell
-$ErrorActionPreference='Stop'; $repo=(Resolve-Path 'C:/Users/Asus/Desktop/agent_orc').Path; $pin='7fc151abd5f7e013bbbe4c696a7cd33e2d099ca5'; $py=(Resolve-Path (Join-Path $repo '.venv/Scripts/python.exe')).Path.Replace('\','/'); $dotenv=(Resolve-Path (Join-Path $repo '.env')).Path.Replace('\','/')
+$ErrorActionPreference='Stop'; $repo=(git rev-parse --show-toplevel).Trim(); $pin='7fc151abd5f7e013bbbe4c696a7cd33e2d099ca5'; $py=(Resolve-Path (Join-Path $repo '.venv/Scripts/python.exe')).Path.Replace('\','/'); $dotenv=(Resolve-Path (Join-Path $repo '.env')).Path.Replace('\','/')
 $dev=Join-Path (Split-Path $repo -Parent) 'conductor-final-7fc151abd5f7-dev'; $final=Join-Path (Split-Path $repo -Parent) 'conductor-final-7fc151abd5f7-test'
 $env:SUPERVISOR_PROMPT_VERSION='v2'; $env:LLM_PROVIDER='gemini'; $env:GEMINI_MODEL='gemini-3.5-flash-lite'; $env:GROQ_MODEL='openai/gpt-oss-120b'; $env:EVAL_MODE='live'; $env:TOOLS_MODE='fixture'; $env:GEMINI_RPM='15'; $env:GROQ_RPM='5'; $env:MEMORY_MIN_RELEVANCE='0.3'; $env:EMBEDDING_MODEL='all-MiniLM-L6-v2'; $env:PYTHONDONTWRITEBYTECODE='1'; $env:HF_HUB_OFFLINE='1'; Remove-Item Env:CONDUCTOR_EVAL_ARGS -ErrorAction SilentlyContinue
 ```

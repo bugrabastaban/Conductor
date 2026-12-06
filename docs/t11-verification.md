@@ -4,7 +4,7 @@ The owner froze all 64 reviewed records on November 29, 2026 and formally accept
 
 ## Review before spending quota
 
-The [review package](t11-record-review.md) contains the frozen records. The revision and digests below identify the approved package.
+The frozen package contains the [dev tasks](../datasets/tasks/dev.jsonl), [held-out tasks](../datasets/tasks/test.jsonl), [Reviewer cases](../datasets/reviewer/cases.jsonl), and [Judge calibration cases](../eval/judge_calibration.jsonl). The revision and digests below identify the approved package.
 
 | Category | Dev | Held out | Total |
 |---|---:|---:|---:|
@@ -552,7 +552,7 @@ Both execution checkouts were still pinned to `273f9731ea4d1e24e803cf261f2687afa
 
 The two baseline windows used compatible configurations. Both used the production runner in live fixture mode with scripted approvals and one repeat. The monitor recorded the local limits of 15 RPM for Gemini `gemini-3.5-flash-lite` and 5 RPM for Groq `openai/gpt-oss-120b`. The independent Judge used v1 at temperature 0. The Supervisor, Researcher, Analyst, Writer, Reviewer and Memory prompts were v2, v2, v1, v3, v4 and v1 respectively. The plan-confidence threshold was 0.6 and the Reviewer threshold was 0.75.
 
-Offline aggregation ran from `C:/Users/Asus/Desktop/conductor-t11-baseline-273f973` using the original repository's installed Python. Provider keys were cleared, the baseline checkout had no dotenv file, and the command ran with `EVAL_MODE=replay` and `TOOLS_MODE=fixture`. This is the command used with the resolved Python and source report paths.
+Offline aggregation ran from the pinned `conductor-t11-baseline-273f973` checkout using the original repository's installed Python. Provider keys were cleared, the baseline checkout had no dotenv file, and the command ran with `EVAL_MODE=replay` and `TOOLS_MODE=fixture`. This is the command used with the resolved Python and source report paths.
 
 ```powershell
 uv run --offline --no-project --no-env-file "$t11Python" -m eval.aggregate "$t11Dev" "$t11Held"
@@ -560,7 +560,7 @@ uv run --offline --no-project --no-env-file "$t11Python" -m eval.aggregate "$t11
 
 The command exited 0 and wrote the staged pair at `2026-12-02T11:36:48.568066Z`. Both formats reproduce the same 24 original observations. The JSON embeds the source filenames, SHA-256 hashes, collection times and repository dirty flags. Dev was collected at `2026-11-30T11:42:00.708105Z` with `dirty=false`. Held-out was collected at `2026-11-30T12:10:50.674550Z` with `dirty=true` because the original dev reports were untracked in the baseline checkout. Both recorded `evaluation_inputs_clean=true`. The first staged baseline has no prior comparable report.
 
-The eight official files were committed in `962546f761c3ba2575ecc91bbdb6d2e8956e7b0c`. Their Git blobs match the source bytes, including line endings. Dev, held-out and staged originals are in `C:/Users/Asus/Desktop/conductor-t11-baseline-273f973/reports`. The standalone Reviewer originals are in `C:/Users/Asus/Desktop/conductor-t11-preliminary-273f973/reports`.
+The eight official files were committed in `962546f761c3ba2575ecc91bbdb6d2e8956e7b0c`. Their Git blobs match the source bytes, including line endings. Dev, held-out and staged originals are in `reports/` in the pinned `conductor-t11-baseline-273f973` checkout. The standalone Reviewer originals are in `reports/` in the pinned `conductor-t11-preliminary-273f973` checkout.
 
 | Official report | JSON SHA-256 | Markdown SHA-256 |
 |---|---|---|
@@ -569,7 +569,7 @@ The eight official files were committed in `962546f761c3ba2575ecc91bbdb6d2e8956e
 | Staged aggregate | [JSON](../reports/20261202T113648568066Z_staged_tasks.json) `fac696d4dfdc6ea14cfddd5683c5e098ff66668a44c467d3dba60f7277f094f6` | [Markdown](../reports/20261202T113648568066Z_staged_tasks.md) `bc4e85fe18c88d772182d44e97c8588d43e08fe050ed848501250885a4ca225b` |
 | Standalone Reviewer | [JSON](../reports/20261129T191917769697Z_reviewer.json) `16c68e78ab870457cd78f210bde4932db127b58989f0a9cf49a05709f6ab076c` | [Markdown](../reports/20261129T191917769697Z_reviewer.md) `c4dbf9ce7f36f151205101fb88d56a7b7cd201f1ac202415134e7962393fc1c9` |
 
-The following reports remain in `C:/Users/Asus/Desktop/conductor-t11-preliminary-273f973/reports`.
+The following reports remain in `reports/` in the pinned `conductor-t11-preliminary-273f973` checkout.
 
 | Preliminary report | Original JSON and SHA-256 | Original Markdown and SHA-256 |
 |---|---|---|

@@ -9,7 +9,7 @@
 
 ## Account limits and enforcement
 
-On November 29, 2026 the owner checked these ceilings in the two project accounts' free-tier dashboards. Remaining quota, reset times and sustained throughput were not measured. The Gemini TPM figure supersedes the historical T00 observation. [T00 quota observations](spikes.md#s7-quotas)
+On November 29, 2026 the owner checked these ceilings in the two project accounts' free-tier dashboards. Remaining quota, reset times and sustained throughput were not measured. The Gemini TPM figure supersedes the initial dashboard observation of 30,000 TPM, which also showed 15 RPM and 500 RPD. The initial Groq dashboard showed 30 RPM, 1,000 RPD and 8,000 TPM. These are historical account observations. Current limits and remaining allowance are available in the provider dashboards. [Gemini rate limits](https://aistudio.google.com/rate-limit) · [Groq account limits](https://console.groq.com/settings/limits)
 
 | Provider and role | RPM | RPD | TPM | TPD |
 |---|---:|---:|---:|---:|

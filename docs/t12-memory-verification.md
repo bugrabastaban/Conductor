@@ -47,7 +47,7 @@ Confirm remaining dashboard headroom for both providers immediately before each 
 Use a fresh checkout of the exact owner-approved execution commit with the reviewed threshold and production prompts. Use the **same revision** for both split reports. If later T12 work changes prompts, threshold or revision before the final held-out window, obtain owner approval for a compatible dev pair measurement at the final revision. The combiner rejects incompatible reports.
 
 ```powershell
-$repo = (Resolve-Path 'C:/Users/Asus/Desktop/agent_orc').Path
+$repo = (git rev-parse --show-toplevel).Trim()
 $pin = Read-Host 'Owner-approved full execution commit'
 $campaign = Join-Path (Split-Path $repo -Parent) ("conductor-memory-" + $pin)
 $py = (Resolve-Path (Join-Path $repo '.venv/Scripts/python.exe')).Path.Replace('\','/')
@@ -104,7 +104,7 @@ The owner ran the dev pair once at `f5f9c38b2c1a36cc33f78c1cb0662ef9df870979`, w
 
 The original comparison remains in its denominator. Gemini recorded 26 billable responses and 31,878 tokens. Groq recorded five billable responses and 5,659 tokens. The combined 37,537 tokens cost USD 0.0203932 at the notional prices. These counts measure responses with usage. Actual HTTP attempt and retry counts are unavailable.
 
-The original checkout is `C:/Users/Asus/Desktop/conductor-memory-f5f9c38b2c1a36cc33f78c1cb0662ef9df870979`. Commit `84ccfea` preserves both original report files byte-for-byte.
+The original checkout is the isolated `conductor-memory-f5f9c38b2c1a36cc33f78c1cb0662ef9df870979` checkout. Commit `84ccfea` preserves both original report files byte-for-byte.
 
 | Report | SHA-256 |
 |---|---|
@@ -128,7 +128,7 @@ The format digest hashes the UTF-8 user JSON layout with its actual criterion an
 The following single-line Windows PowerShell commands prepare a **separate checkout** and run the offline preflight. Use the main repository's installed Python. Keep the original owner campaign separate.
 
 ```powershell
-$repo = (Resolve-Path 'C:/Users/Asus/Desktop/agent_orc').Path
+$repo = (git rev-parse --show-toplevel).Trim()
 $pin = '788fcd57668155cabb199d26cfa123d5b902f980'
 $dst = Join-Path (Split-Path $repo -Parent) ('conductor-sensitivity-' + $pin)
 $py = (Resolve-Path (Join-Path $repo '.venv/Scripts/python.exe')).Path.Replace('\','/')

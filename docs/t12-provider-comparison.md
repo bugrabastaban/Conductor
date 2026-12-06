@@ -16,7 +16,7 @@ Both Judges use Judge v1 at temperature 0. They calibrate on the same frozen 20 
 Use Windows PowerShell 5.1 or later. Run each command on its own line. The main checkout supplies the installed Python environment and the original dotenv path. The campaign checkout holds its own journal, fixture workspaces, responses and reports.
 
 ```powershell
-$repo = (Resolve-Path 'C:/Users/Asus/Desktop/agent_orc').Path
+$repo = (git rev-parse --show-toplevel).Trim()
 $pin = Read-Host 'Full owner-approved T12-B execution commit'
 if ($pin -notmatch '^[0-9a-f]{40}$') { throw 'Use the full lowercase execution commit' }
 $checkout = Join-Path (Split-Path $repo -Parent) ('conductor-provider-comparison-' + $pin)

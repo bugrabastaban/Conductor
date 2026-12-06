@@ -16,6 +16,8 @@ Conductor turns a goal into a deliverable that an operator can review against th
 
 The engineering challenge is turning free-form model output into executable plans, grounded results, and authorized actions. Conductor validates dependencies and tool inputs in code, reviews specialist outputs against evidence, and records decisions across the run. It runs locally for one trusted operator and publishes its service ports on loopback.
 
+[Run locally](#quick-start) · [Architecture](#architecture) · [Evaluation results](#evaluation-results) · [Documentation](docs/README.md)
+
 ![Cloud-plan run with the specialist dependency graph, stage status, and tool event timeline](docs/screenshots/live-run.png)
 
 *A completed cloud-plan run showing its dependency graph, recorded tool calls, and skipped email step.*
@@ -59,7 +61,7 @@ docker compose -p conductor-showcase -f docker-compose.yml -f docker-compose.dem
 make down
 ```
 
-The owner verified this flow from a fresh GitHub clone through manual browser approval. [Showcase acceptance and troubleshooting](docs/t13-verification.md)
+The owner verified this flow from a fresh GitHub clone through manual browser approval. [Showcase acceptance and troubleshooting](docs/README.md#troubleshooting)
 
 ### Replay and optional real-provider runs
 
@@ -236,7 +238,7 @@ Both setups completed their auxiliary Reviewer and Judge calibration cases. The 
 ## Security and limits
 
 - **Network access.** URL fetching rejects unsafe schemes and private, loopback, link-local, and metadata addresses. It checks DNS results, pins public addresses for the connection, and revalidates redirects.
-- **Workspace access.** The file sandbox rejects traversal, absolute paths and link escapes, and limits file sizes. Keep the workspace on a supported local filesystem under the service's control. Concurrent changes by external processes remain a documented boundary. [Filesystem verification](docs/t02-verification.md)
+- **Workspace access.** The file sandbox rejects traversal, absolute paths and link escapes, and limits file sizes. Keep the workspace on a supported local filesystem under the service's control. Concurrent changes by external processes remain a documented boundary. [Filesystem boundary details](docs/README.md#security-and-limitations)
 - **Tool and model boundaries.** Each specialist has an allowlist. The executor validates tool arguments and applies call limits and timeouts. External pages, tool outputs and retrieved memories are marked untrusted. The code, including the approval check, enforces the boundary.
 - **Sensitive actions.** The executor checks a persisted approval for the exact authorized invocation and arguments. Email delivery writes a simulated artifact to the outbox. Use fictional recipients and keep outbox contents out of shared screenshots and reports.
 - **Privacy and resource limits.** Trace and log previews are bounded and mask recognized credentials and email addresses. Use the ignored `.env` for API keys and protect the local cache, workspace, and database. Task deadlines, bounded retries, provider rate limiting, and evaluation budget preflight constrain execution.
