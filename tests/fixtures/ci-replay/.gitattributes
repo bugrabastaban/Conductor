@@ -1,1 +1,2 @@
 control.json -text
+reviewer-control.json -text whitespace=cr-at-eol

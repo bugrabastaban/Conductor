@@ -85,9 +85,19 @@ class Usage(StrictModel):
     cost_usd: Number
     billable: Count
     cached: Count
+    nonbillable: Count | None = None
+
+
+class ResponseUsage(StrictModel):
+    model: str
+    cached: bool
+    billable: bool
+    cost_usd: Number
 
 
 class Row(StrictModel):
+    model_config = ConfigDict(extra="allow")
+
     id: str
     run_index: Count
     success: bool | None = None
@@ -101,7 +111,7 @@ class Row(StrictModel):
     log_privacy_hits: Count | None = None
     measured_live: bool | None = None
     live_billing: bool | None = None
-    usage: Usage | None = None
+    usage: Usage | ResponseUsage | None = None
     label: Literal["accept", "reject"] | None = None
     prediction: Literal["accept", "reject"] | None = None
     error: str | None = None
@@ -127,7 +137,7 @@ class EvidenceError(ValueError):
 @dataclass(frozen=True)
 class Decision:
     gate: str
-    status: Literal["PASS", "FAIL", "BLOCKED", "NOT_APPLICABLE"]
+    status: Literal["PASS", "FAIL", "BLOCKED", "NOT_APPLICABLE", "DEFERRED"]
     reason: str
     baseline: dict[str, Any] | None = None
     candidate: dict[str, Any] | None = None
@@ -149,6 +159,11 @@ def load_report(path: Path, *, reviewer: bool = False) -> Report:
         or len(expected) != report.runs
         or len(report.results) != report.runs
         or {row.identity for row in report.results} != expected
+        or any(
+            row.usage is not None
+            and not isinstance(row.usage, ResponseUsage if reviewer else Usage)
+            for row in report.results
+        )
     ):
         raise EvidenceError("Report kind, split or observation membership is invalid")
     roles = {"supervisor", "researcher", "analyst", "writer", "reviewer", "memory", "judge"}
@@ -280,12 +295,12 @@ def p95_sample(
         return None, set(), False
     eligible = [row for row in report.results if getattr(row, flag)]
     identities = {row.identity for row in eligible}
-    if any(row.usage is None for row in eligible):
+    if any(not isinstance(row.usage, Usage) for row in eligible):
         return None, set(), False
     values = []
     cached = False
     for row in report.results:
-        usage = row.usage
+        usage = row.usage if isinstance(row.usage, Usage) else None
         if (
             usage
             and flag == "live_billing"
@@ -451,6 +466,68 @@ def require_reviewer_match(tasks: Report, reviewer: Report) -> None:
         )
 
 
+def cached_response(usage: ResponseUsage | None, model: str) -> bool:
+    return bool(
+        usage
+        and usage.model == model
+        and usage.cached
+        and not usage.billable
+        and usage.cost_usd == 0
+    )
+
+
+def smoke_reproduction(before: Report, after: Report, exit_code: int) -> Decision:
+    cfg = before.configuration
+    if cfg.eval_mode != "replay" or cfg.split != "dev" or cfg.repeat != 1 or before.runs != 8:
+        raise EvidenceError("Offline CI requires one replay of the eight dev smoke cases")
+    gate = "smoke_reproduction"
+    expected_exit = 0 if all(row.success is True for row in before.results) else 2
+    if exit_code != expected_exit:
+        return Decision(gate, "FAIL", f"Smoke runner exit {exit_code}, expected {expected_exit}")
+    for report in (before, after):
+        for row in report.results:
+            usage = row.usage
+            if (
+                not isinstance(usage, Usage)
+                or usage.nonbillable is None
+                or row.measured_live is None
+                or row.live_billing is None
+            ):
+                return Decision(gate, "BLOCKED", f"Missing cache usage evidence for {row.id}")
+            if (
+                not usage.cached
+                or usage.billable
+                or usage.nonbillable
+                or usage.cost_usd
+                or row.measured_live
+                or row.live_billing
+            ):
+                return Decision(gate, "FAIL", f"Non-replay usage for {row.id}")
+            if not {"success", "failures", "error"} <= row.model_fields_set:
+                return Decision(gate, "BLOCKED", f"Missing recorded task outcome for {row.id}")
+            judgments = (row.model_extra or {}).get("judgments", [])
+            if not isinstance(judgments, list) or any(
+                not isinstance(item, dict)
+                or "error" in item
+                or not cached_response(
+                    ResponseUsage.model_validate(item.get("usage")), cfg.judge[1]
+                )
+                for item in judgments
+            ):
+                return Decision(
+                    gate, "FAIL", f"Incomplete or non-replay Judge evidence for {row.id}"
+                )
+    for expected, observed in zip(before.results, after.results, strict=True):
+        # Replay duration depends on the runner. Keep every other observed outcome exact.
+        if expected.model_dump(exclude={"usage": {"duration_ms"}}) != observed.model_dump(
+            exclude={"usage": {"duration_ms"}}
+        ):
+            return Decision(
+                gate, "FAIL", f"Observed outcome differs from control for {expected.id}"
+            )
+    return Decision(gate, "PASS", "The eight recorded outcomes reproduced using cache only")
+
+
 def evaluate(args: argparse.Namespace) -> list[Decision]:
     thresholds = Thresholds.model_validate_json(args.thresholds.read_bytes())
     before, after = load_report(args.baseline), load_report(args.candidate)
@@ -496,14 +573,37 @@ def evaluate(args: argparse.Namespace) -> list[Decision]:
                     name, "BLOCKED", "At least one Reviewer case has no successful verdict", a, b
                 )
             )
+        elif args.offline_replay and any(
+            not isinstance(r.usage, ResponseUsage)
+            or not cached_response(r.usage, rep.configuration.agent[1])
+            for rep in (br, ar)
+            if rep
+            for r in rep.results
+        ):
+            decisions.append(
+                Decision(name, "BLOCKED", "Missing cache-only Reviewer usage evidence", a, b)
+            )
         else:
             decisions.append(
                 rate_decision(name, a, b, limit, lower_is_better=key == "false_reject_rate")
             )
-    decisions.extend(
-        p95_decision(before, after, field, flag, thresholds.max_p95_regression_percent)
-        for field, flag in (("cost_usd", "live_billing"), ("duration_ms", "measured_live"))
-    )
+    if args.offline_replay:
+        decisions.append(smoke_reproduction(before, after, args.smoke_exit_code))
+        decisions.extend(
+            Decision(
+                f"p95_{field}",
+                "DEFERRED",
+                "Requires comparable manual live evaluations",
+                limit=thresholds.max_p95_regression_percent,
+                unit="percent",
+            )
+            for field in ("cost_usd", "duration_ms")
+        )
+    else:
+        decisions.extend(
+            p95_decision(before, after, field, flag, thresholds.max_p95_regression_percent)
+            for field, flag in (("cost_usd", "live_billing"), ("duration_ms", "measured_live"))
+        )
     return decisions
 
 
@@ -522,7 +622,15 @@ def main(argv: list[str] | None = None) -> int:
         help="Allow only the Supervisor prompt to differ on the same pinned live dev revision",
     )
     parser.add_argument("--json", action="store_true", help="Print a machine-readable result")
+    parser.add_argument(
+        "--offline-replay",
+        action="store_true",
+        help="Verify frozen CI smoke outcomes and replay regression gates, deferring live p95 gates",
+    )
+    parser.add_argument("--smoke-exit-code", type=int, help="Actual task runner exit for CI replay")
     args = parser.parse_args(argv)
+    if args.offline_replay != (args.smoke_exit_code is not None):
+        parser.error("--offline-replay and --smoke-exit-code must be used together")
     error = None
     try:
         decisions = evaluate(args)
@@ -542,6 +650,7 @@ def main(argv: list[str] | None = None) -> int:
             json.dumps(
                 {
                     "result": result,
+                    "scope": "offline-replay" if args.offline_replay else "complete",
                     "exit_code": code,
                     "error": error,
                     "decisions": [asdict(d) for d in decisions],

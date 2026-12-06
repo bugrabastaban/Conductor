@@ -372,3 +372,10 @@
 - The first GitHub run passed 546 backend tests and failed the approval preview visibility assertion. Reproduced the failure on Linux with Node 22.14.0. The preview was already mounted while its animated parent had opacity zero. The test now waits for the existing visibility assertion before clicking Confirm modify.
 - In a network-disabled Linux container, all 14 approval tests and all 50 frontend tests passed, and the production build succeeded. A temporary probe observed the initial zero opacity and the transition to visible content. Credential-free `make lint` and `make test` also passed in an isolated checkout with 546 backend and 50 frontend tests.
 - The GitHub repository exists. The frontend fix awaits owner review and a GitHub rerun. CI acceptance, the badge and clean-checkout acceptance remain pending. The recorded replay failures and unavailable gate evidence still apply.
+
+
+### T13 offline CI acceptance checks
+
+- The push workflow now verifies per-task replay reproduction under SPEC §13.6 and runs the §13.5 hard gates and comparable replay rates. The frozen smoke retains its three failures and native exit 2. Twenty byte-identical T11 Reviewer cache entries and a replay control supply both Reviewer rates. The README badge points to the repository's push workflow.
+- Linux replay on native container storage reproduced all eight smoke outcomes with 85 agent hits and seven Judge hits. Reviewer replay returned 20 hits, catch rate 7/10 and false-reject rate 1/10. The offline gate returned PASS with all six hard gates and all applicable replay metrics passing. The complete checker returned BLOCKED on missing live p95 evidence. All 39 focused tests passed. Credential-free lint and the full suite passed with 563 backend and 50 frontend tests.
+- Offline CI marks live p95 cost and duration DEFERRED. The complete gate retains the 15% live tolerance and requires eligible measurements. No live provider requests were made. Commit, push, GitHub confirmation and clean-checkout acceptance await owner review. [Replay provenance and gate scope](../tests/fixtures/ci-replay/README.md)

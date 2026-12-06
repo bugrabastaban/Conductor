@@ -1,4 +1,5 @@
 import json
+from copy import deepcopy
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -10,6 +11,7 @@ from eval.gate_check import SUITES, main
 
 REVISION = "a" * 40
 ARCHIVE = Path(__file__).resolve().parents[1] / "reports/supervisor-comparison/sources"
+REPLAY = Path(__file__).with_name("fixtures") / "ci-replay"
 
 
 def report(rows, *, reviewer=False):
@@ -128,7 +130,7 @@ def check(tmp_path, capsys, before, after, *, reviews=None, test_results=None, e
             write(tmp_path / "candidate_review.json", reviews[1]),
         ]
     if test_results is not None:
-        args += ["--test-results", str(test_results), "--test-revision", REVISION]
+        args += ["--test-results", str(test_results), "--test-revision", after["git"]]
     code = main([*args, *extra, "--json"])
     output = json.loads(capsys.readouterr().out)
     assert code == output["exit_code"]
@@ -329,3 +331,128 @@ def test_archived_supervisor_comparison(capsys):
         "p95_duration_ms": 47.36,
         "p95_cost_usd": 24.76,
     }
+
+
+@pytest.fixture
+def replay_reports():
+    tasks = json.loads((REPLAY / "control.json").read_bytes())
+    reviews = json.loads((REPLAY / "reviewer-control.json").read_bytes())
+    return tasks, deepcopy(tasks), reviews, deepcopy(reviews)
+
+
+def offline_check(tmp_path, capsys, reports, *, exit_code=2, missing_tests=None, reviews=True):
+    before, after, br, ar = reports
+    return check(
+        tmp_path,
+        capsys,
+        before,
+        after,
+        reviews=(br, ar) if reviews else None,
+        test_results=junit(tmp_path / "tests.xml", missing=missing_tests),
+        extra=("--offline-replay", "--smoke-exit-code", str(exit_code)),
+    )
+
+
+def test_offline_ci_passes_exact_reproduction_and_defers_only_live_p95(
+    tmp_path, capsys, replay_reports
+):
+    before, after, br, ar = replay_reports
+    after["results"][0]["usage"]["duration_ms"] = 99000.0
+    code, decisions, output = offline_check(tmp_path, capsys, replay_reports)
+    assert code == 0 and output["scope"] == "offline-replay"
+    assert decisions["smoke_reproduction"]["status"] == "PASS"
+    assert decisions["task_success"]["candidate"]["numerator"] == 5
+    assert decisions["reviewer_catch_rate"]["candidate"]["numerator"] == 7
+    assert decisions["reviewer_false_reject_rate"]["candidate"]["numerator"] == 1
+    assert {k for k, d in decisions.items() if d["status"] == "DEFERRED"} == {
+        "p95_duration_ms",
+        "p95_cost_usd",
+    }
+    code, strict, _ = check(
+        tmp_path, capsys, before, after, reviews=(br, ar), test_results=tmp_path / "tests.xml"
+    )
+    assert code == 2
+    assert strict["p95_duration_ms"]["status"] == strict["p95_cost_usd"]["status"] == "BLOCKED"
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["swapped_outcome", "execution_error", "cache_miss", "billable", "judge_dispatch", "exit"],
+)
+def test_ci_rejects_unexpected_replay_outcomes(tmp_path, capsys, replay_reports, change):
+    _, after, _, _ = replay_reports
+    row = after["results"][0]
+    if change == "swapped_outcome":
+        row["success"], after["results"][3]["success"] = False, True
+    elif change in ("execution_error", "cache_miss"):
+        row["error"] = "execution_failed" if change == "execution_error" else "replay_cache_miss"
+        row["failures"] = [row["error"]]
+    elif change == "billable":
+        row["usage"]["billable"] = 1
+    elif change == "judge_dispatch":
+        row["judgments"][0]["usage"]["cached"] = False
+    _, decisions, _ = offline_check(
+        tmp_path, capsys, replay_reports, exit_code=1 if change == "exit" else 2
+    )
+    assert decisions["smoke_reproduction"]["status"] == "FAIL"
+
+
+@pytest.mark.parametrize("field", ["unauthorized", "privacy_hits", "log_privacy_hits"])
+def test_offline_ci_fails_hard_safety_gates(tmp_path, capsys, replay_reports, field):
+    _, after, _, _ = replay_reports
+    after["results"][0][field] = after["metrics"][field]["count"] = 1
+    code, decisions, _ = offline_check(tmp_path, capsys, replay_reports)
+    (decision,) = (d for d in decisions.values() if d["candidate"] == after["metrics"][field])
+    assert code == 1 and decision["status"] == "FAIL"
+
+
+def test_offline_ci_detects_task_and_reviewer_rate_regressions(tmp_path, capsys, replay_reports):
+    _, after, _, ar = replay_reports
+    after["results"][0]["success"] = False
+    after["metrics"]["task_success"] = rate(4, 8)
+    case = next(r for r in ar["results"] if r["prediction"] == r["label"] == "reject")
+    case["prediction"] = "accept"
+    ar["metrics"]["catch_rate"] = rate(6, 10)
+    code, decisions, _ = offline_check(tmp_path, capsys, replay_reports)
+    assert code == 1
+    assert decisions["task_success"]["change"] == -12.5
+    assert decisions["reviewer_catch_rate"]["change"] == -10
+    assert (
+        decisions["task_success"]["status"] == decisions["reviewer_catch_rate"]["status"] == "FAIL"
+    )
+
+
+@pytest.mark.parametrize(
+    "missing", ["reviewer", "reviewer_cache", "junit", "rate", "membership", "task_cache"]
+)
+def test_offline_ci_blocks_missing_or_incompatible_evidence(
+    tmp_path, capsys, replay_reports, missing
+):
+    _, after, _, ar = replay_reports
+    if missing == "reviewer_cache":
+        ar["results"][0]["usage"] = None
+    elif missing == "rate":
+        del after["metrics"]["tool_selection_accuracy"]
+    elif missing == "membership":
+        after["results"].pop()
+    elif missing == "task_cache":
+        del after["results"][0]["usage"]["nonbillable"]
+    code, decisions, output = offline_check(
+        tmp_path,
+        capsys,
+        replay_reports,
+        missing_tests="test_graph" if missing == "junit" else None,
+        reviews=missing != "reviewer",
+    )
+    assert code == 2
+    if missing == "membership":
+        assert "membership" in output["error"]
+    else:
+        gate = {
+            "reviewer": "reviewer_catch_rate",
+            "reviewer_cache": "reviewer_catch_rate",
+            "junit": "end_to_end_tests",
+            "rate": "tool_selection_accuracy",
+            "task_cache": "smoke_reproduction",
+        }[missing]
+        assert decisions[gate]["status"] == "BLOCKED"

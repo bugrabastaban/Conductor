@@ -35,4 +35,4 @@ docker compose -p conductor-showcase -f docker-compose.yml -f docker-compose.dem
 make down
 ```
 
-**CI remains pending.** The recorded replay reproduces five of eight successful tasks and exits 2. Comparable safety and rate gates passed locally. Standalone Reviewer rates and live p95 cost and duration lack eligible replay evidence. GitHub execution and the badge await repository creation. [Replay evidence](../tests/fixtures/ci-replay/README.md)
+**CI acceptance remains pending.** The offline CI check verifies all eight frozen task outcomes and the native task runner exit of 2. It also checks standalone Reviewer replay and comparable regression metrics. Live p95 cost and duration are deferred to manual evaluations. [Replay evidence](../tests/fixtures/ci-replay/README.md)

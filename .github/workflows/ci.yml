@@ -41,31 +41,9 @@ jobs:
       - name: Frontend production build
         shell: bash .github/ci/offline.sh {0}
         run: npm --prefix frontend run build
-      - name: Replay eight dev tasks with fixture tools
-        id: smoke
+      - name: Reproduce frozen smoke and check replay regression gates
         shell: bash .github/ci/offline.sh {0}
-        run: |
-          echo "c3ea60199a645fc6dbb45905e1bb252b8db64ed6dd2d5b3092eafd6ddebd54a8  tests/fixtures/ci-replay/smoke.zip" | sha256sum --check
-          mkdir .cache/eval-calls
-          unzip -q tests/fixtures/ci-replay/smoke.zip -d .cache/eval-calls
-          find reports -maxdepth 1 -name '*_tasks.json' | sort > .cache/before
-          status=0
-          make eval-smoke || status=$?
-          find reports -maxdepth 1 -name '*_tasks.json' | sort > .cache/after
-          mapfile -t new < <(comm -13 .cache/before .cache/after)
-          [[ ${#new[@]} == 1 ]]
-          cp "${new[0]}" .cache/ci-smoke.json
-          exit "$status"
-      - name: Regression gates against the recorded replay control
-        if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
-        shell: bash .github/ci/offline.sh {0}
-        run: |
-          status=0
-          .venv/bin/python -m eval.gate_check tests/fixtures/ci-replay/control.json \
-            .cache/ci-smoke.json --test-results .cache/ci-tests.xml \
-            --test-revision "$(git rev-parse HEAD)" --json > .cache/ci-gates.json || status=$?
-          cat .cache/ci-gates.json
-          exit "$status"
+        run: bash .github/ci/replay.sh
       - name: Preserve test and replay evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -75,4 +53,6 @@ jobs:
           path: |
             .cache/ci-tests.xml
             .cache/ci-smoke.json
+            .cache/ci-smoke-exit.txt
+            .cache/ci-reviewer.json
             .cache/ci-gates.json
