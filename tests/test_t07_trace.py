@@ -25,11 +25,11 @@ from conductor.trace.redaction import safe_trace
 NOW = datetime(2026, 1, 2, tzinfo=UTC)
 
 
-def app_for(root, script):
+def app_for(root, script, **settings):
     fake = FakeLLM(script)
     app = create_app(
         memory_enabled=False,
-        settings=config(root),
+        settings=config(root, **settings),
         database_url=f"sqlite:///{(root / 'db').as_posix()}",
         workspace=root / "workspace",
         factory=lambda: fake,
@@ -51,7 +51,8 @@ def test_parallel_trace_parents_and_task_sequence(tmp_path):
             self.steps = {
                 "s1": FakeLLM([tool("web_search", query="cloud plans"), finish("Search complete")]),
                 "s2": FakeLLM([tool("calculator", expression="7*6"), finish("42")]),
-                "s3": FakeLLM([write(), finish()]),
+                "s3": FakeLLM([finish("Independent analysis complete")]),
+                "s4": FakeLLM([write(), finish()]),
             }
 
         async def generate(self, request):
@@ -60,7 +61,8 @@ def test_parallel_trace_parents_and_task_sequence(tmp_path):
                 return draft(
                     sub(1, "researcher"),
                     sub(2, "analyst"),
-                    sub(3, deps=[1, 2]),
+                    sub(3, "analyst"),
+                    sub(4, deps=[1, 2, 3]),
                 )
             if schema == "ReviewCriteria":
                 return accepted()
@@ -76,7 +78,7 @@ def test_parallel_trace_parents_and_task_sequence(tmp_path):
     script = Script()
     app = create_app(
         memory_enabled=False,
-        settings=config(tmp_path),
+        settings=config(tmp_path, max_parallel=2),
         database_url=f"sqlite:///{(tmp_path / 'db').as_posix()}",
         workspace=tmp_path / "workspace",
         factory=lambda: script,
@@ -99,8 +101,11 @@ def test_parallel_trace_parents_and_task_sequence(tmp_path):
     assert not any(row["type"].startswith("memory_") for row in rows)
     calls = [row for row in rows if row["type"] == "llm_call"]
     assert (
-        len(calls) == 10 and sum(row["tokens_in"] for row in calls) == task["totals"]["tokens_in"]
+        len(calls) == 12 and sum(row["tokens_in"] for row in calls) == task["totals"]["tokens_in"]
     )
+    first_wave = [r["seq"] for r in calls if r["meta"].get("subtask_id") in ("s1", "s2")]
+    third = [r["seq"] for r in calls if r["meta"].get("subtask_id") == "s3"]
+    assert min(third) > max(first_wave)
     assert sum(row["cost_usd"] for row in rows) == pytest.approx(task["totals"]["cost_usd"])
     by_id = {row["id"]: row for row in rows}
     for row in rows:

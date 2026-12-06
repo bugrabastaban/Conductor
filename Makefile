@@ -1,4 +1,4 @@
-.PHONY: setup lint test up down run-backend run-cli run-frontend gen-types
+.PHONY: setup lint test up down demo run-backend run-cli run-frontend gen-types
 
 export UV_CACHE_DIR ?= $(CURDIR)/.cache/uv
 unexport ARGS
@@ -26,6 +26,9 @@ test:
 
 up:
 	docker compose up --build -d --wait
+
+demo:
+	uv run --offline --no-sync --no-env-file python -m conductor.demo
 
 down:
 	docker compose down

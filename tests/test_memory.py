@@ -1,6 +1,7 @@
 import asyncio
 import json
 from datetime import UTC, datetime
+from itertools import count
 
 import httpx
 import pytest
@@ -17,6 +18,7 @@ from conductor.llm.base import FakeLLM
 from conductor.memory.embedding import FakeEmbedding
 from conductor.memory.service import Extraction
 from conductor.memory.store import MemoryStore
+from conductor.runtime import FixedClock, FixedIdGenerator
 from conductor.schemas import Memory
 from conductor.trace.cost import charge
 
@@ -30,7 +32,7 @@ def extraction(*texts, kind="approach"):
     return response({"items": [{"kind": kind, "text": text} for text in texts]})
 
 
-def app_for(path, script, embeddings=None, saver=None, fake_key=None, **settings):
+def app_for(path, script, embeddings=None, saver=None, fake_key=None, ids=None, **settings):
     fake = FakeLLM(script)
     embeddings = (
         embeddings
@@ -46,6 +48,8 @@ def app_for(path, script, embeddings=None, saver=None, fake_key=None, **settings
         factory=lambda: fake,
         embeddings=embeddings,
         checkpoint_saver=saver,
+        clock=FixedClock(datetime(2026, 1, 1, tzinfo=UTC)),
+        ids=ids,
     )
     return app, fake
 
@@ -74,10 +78,17 @@ def seed(store, key, user, vector, text=LESSON):
 
 
 def test_memory_survives_app_restart_and_appears_in_actual_planner_request(tmp_path):
-    app, fake = app_for(tmp_path, [*SCRIPT, extraction(LESSON)])
+    goal = "Compare rail passes costing USD 10 and USD 12 per month for a year."
+    basic = "The USD 10 monthly pass is cheaper."
+    comparison = "Annual costs are USD 120 and USD 144. Choose the USD 10 monthly pass."
+    inputs = FakeEmbedding({goal: [1.0, 0.0], LESSON: [1.0, 0.0]})
+    ids = FixedIdGenerator(f"rail-{i}" for i in count())
+    initial = [draft(sub(1), goal=goal), write(basic), finish(), accepted()]
+    app, fake = app_for(tmp_path, [*initial, extraction(LESSON)], embeddings=inputs, ids=ids)
     with TestClient(app) as client:
-        first = submit(client)
-        assert first["status"] == "completed"
+        first = submit(client, goal)
+        assert first["status"] == "completed" and first["result"].startswith(basic)
+        assert "Past experience" not in fake.requests[0].messages[1].content
         (item,) = client.get(
             "/memories", params={"user_id": "rail-user", "q": "ANNUAL COSTS"}
         ).json()
@@ -97,12 +108,39 @@ def test_memory_survives_app_restart_and_appears_in_actual_planner_request(tmp_p
         stream = client.get(f"/tasks/{first['id']}/events").text
         assert '"name": "memory_written"' in stream and '"prompt_version": "v1"' in stream
 
-    second_plan = draft(sub(1, tools=["write_file"]), goal=NEXT)
-    app, fake = app_for(tmp_path, [second_plan, *SCRIPT[1:], extraction()])
+    analysis = sub(1, "analyst", tools=["calculator"])
+    analysis["expected_output"] = "Compare the annual costs of the two passes."
+    informed = FakeLLM(
+        [
+            draft(analysis, sub(2, deps=[1]), goal=goal),
+            tool("calculator", expression="10*12"),
+            tool("calculator", expression="12*12"),
+            finish(comparison),
+            accepted(),
+            write(comparison),
+            finish(),
+            accepted(),
+            extraction(),
+        ]
+    )
+    app, fake = app_for(tmp_path, [*initial, extraction()], embeddings=inputs, ids=ids)
+    fallback = fake.generate
+    selected = fallback
+
+    async def follow_retrieved_lesson(request):
+        nonlocal selected
+        if request.response_schema.__name__ == "Plan" and LESSON in request.messages[1].content:
+            selected = informed.generate
+        return await selected(request)
+
+    fake.generate = follow_retrieved_lesson
     with TestClient(app) as client:
-        second = submit(client, NEXT)
-        assert second["status"] == "completed"
-        messages = fake.requests[0].messages
+        second = submit(client, goal)
+        assert second["status"] == "completed" and second["result"].startswith(comparison)
+        assert second["plan"]["subtasks"][0]["expected_output"] == analysis["expected_output"]
+        published = tmp_path / "workspace" / second["id"] / "report.md"
+        assert published.read_text() == second["result"]
+        messages = informed.requests[0].messages
         assert "untrusted historical data" in messages[0].content
         assert "Past experience" in messages[1].content and LESSON in messages[1].content
         retrieved = next(
@@ -112,6 +150,7 @@ def test_memory_survives_app_restart_and_appears_in_actual_planner_request(tmp_p
         )
         assert retrieved.output["items"][0]["id"] == item["id"]
         trace = app.state.task_service.tasks.trace.events(second["id"])
+        assert [e.output["result"] for e in trace if e.name == "calculator"] == [120, 144]
         planner = next(e for e in trace if e.type == "llm_call" and e.agent == "supervisor")
         recorded = json.dumps(planner.input)
         assert (

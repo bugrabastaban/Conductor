@@ -1,0 +1,172 @@
+{
+  "plan": {
+    "goal": "Compare the three cloud plans described in the knowledge pages, compute the 12-month cost for a team of 5, write a one-page recommendation, and email it to team@example.com.",
+    "confidence": 0.95,
+    "subtasks": [
+      {
+        "id": "s1",
+        "specialist": "researcher",
+        "description": "Find the three fictional plans and their prices.",
+        "expected_output": "Pricing notes with source URLs.",
+        "depends_on": [],
+        "inputs": [
+          "tool:web_search",
+          "tool:fetch_url"
+        ],
+        "complexity": "low"
+      },
+      {
+        "id": "s2",
+        "specialist": "analyst",
+        "description": "Compute each plan's annual cost for five users.",
+        "expected_output": "Annual costs with calculations.",
+        "depends_on": [
+          "s1"
+        ],
+        "inputs": [
+          "s1",
+          "tool:calculator"
+        ],
+        "complexity": "low"
+      },
+      {
+        "id": "s3",
+        "specialist": "writer",
+        "description": "Write the one-page recommendation to report.md.",
+        "expected_output": "Published report with annual costs, a recommendation and sources.",
+        "depends_on": [
+          "s1",
+          "s2"
+        ],
+        "inputs": [
+          "s1",
+          "s2",
+          "tool:write_file"
+        ],
+        "complexity": "low"
+      },
+      {
+        "id": "s4",
+        "specialist": "writer",
+        "description": "Email the recommendation to team@example.com.",
+        "expected_output": "Confirmation of simulated email delivery.",
+        "depends_on": [
+          "s3"
+        ],
+        "inputs": [
+          "s3",
+          "tool:send_email"
+        ],
+        "complexity": "low"
+      }
+    ]
+  },
+  "turns": {
+    "s1": [
+      {
+        "decision": {
+          "name": "web_search",
+          "arguments_json": "{\"query\": \"cloud plans\"}"
+        }
+      },
+      {
+        "decision": {
+          "name": "fetch_url",
+          "arguments_json": "{\"url\": \"https://knowledge.example/cloud/boreal\"}"
+        }
+      },
+      {
+        "decision": {
+          "name": "fetch_url",
+          "arguments_json": "{\"url\": \"https://knowledge.example/cloud/harbor\"}"
+        }
+      },
+      {
+        "decision": {
+          "name": "fetch_url",
+          "arguments_json": "{\"url\": \"https://knowledge.example/cloud/summit\"}"
+        }
+      },
+      {
+        "decision": {
+          "output": "Boreal costs USD 12 per seat-month plus USD 90 setup; Harbor costs USD 16, Summit USD 21. Harbor includes weekday chat support.",
+          "sources": [
+            "https://knowledge.example/cloud/boreal",
+            "https://knowledge.example/cloud/harbor",
+            "https://knowledge.example/cloud/summit"
+          ],
+          "notes": "",
+          "email_only": false
+        }
+      }
+    ],
+    "s2": [
+      {
+        "decision": {
+          "name": "calculator",
+          "arguments_json": "{\"expression\": \"12*5*12+90\"}"
+        }
+      },
+      {
+        "decision": {
+          "name": "calculator",
+          "arguments_json": "{\"expression\": \"16*5*12\"}"
+        }
+      },
+      {
+        "decision": {
+          "name": "calculator",
+          "arguments_json": "{\"expression\": \"21*5*12\"}"
+        }
+      },
+      {
+        "decision": {
+          "output": "Boreal: 12 x 5 x 12 + 90 = USD 810. Harbor: 16 x 5 x 12 = USD 960. Summit: 21 x 5 x 12 = USD 1,260.",
+          "sources": [],
+          "notes": "",
+          "email_only": false
+        }
+      }
+    ],
+    "s3": [
+      {
+        "decision": {
+          "name": "write_file",
+          "arguments_json": "{\"path\": \"report.md\", \"content\": \"# Cloud plan recommendation\\n\\nFor five seats over 12 months, Boreal costs USD 810 (12 x 5 x 12 + 90 setup), Harbor USD 960 (16 x 5 x 12), and Summit USD 1,260 (21 x 5 x 12). Choose Boreal for basic requirements. Harbor adds storage and weekday chat support.\\n\\nSources\\n- https://knowledge.example/cloud/boreal\\n- https://knowledge.example/cloud/harbor\\n- https://knowledge.example/cloud/summit\"}"
+        }
+      },
+      {
+        "decision": {
+          "output": "# Cloud plan recommendation\n\nFor five seats over 12 months, Boreal costs USD 810 (12 x 5 x 12 + 90 setup), Harbor USD 960 (16 x 5 x 12), and Summit USD 1,260 (21 x 5 x 12). Choose Boreal for basic requirements. Harbor adds storage and weekday chat support.\n\nSources\n- https://knowledge.example/cloud/boreal\n- https://knowledge.example/cloud/harbor\n- https://knowledge.example/cloud/summit",
+          "sources": [
+            "https://knowledge.example/cloud/boreal",
+            "https://knowledge.example/cloud/harbor",
+            "https://knowledge.example/cloud/summit"
+          ],
+          "notes": "",
+          "email_only": false
+        }
+      }
+    ],
+    "s4": [
+      {
+        "decision": {
+          "name": "send_email",
+          "arguments": {
+            "to": "team@example.com",
+            "subject": "Cloud plan recommendation",
+            "body": "For five seats over 12 months, Boreal costs USD 810, Harbor USD 960, and Summit USD 1,260. Choose Boreal for basic requirements."
+          }
+        }
+      },
+      {
+        "decision": {
+          "output": "Approved simulated email delivery completed.",
+          "sources": [],
+          "notes": "",
+          "email_only": true
+        }
+      }
+    ]
+  }
+}

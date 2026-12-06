@@ -330,3 +330,38 @@
 - **Done.** Added the offline gate checker for task reports, standalone Reviewer reports and candidate pytest JUnit evidence. The policy requires zero sensitive-action and privacy violations and passing validator, tool and end-to-end tests. It allows adverse rate changes of at most five percentage points and relative p95 increases of at most 15%. [Usage and evidence requirements](t12-gate-checker.md)
 - **Verified.** The archived v2/v3 comparison exited 1 with duration +47.36% and agent cost +24.76%. Its missing Reviewer and test inputs were reported as blocked. All 22 focused tests passed. Credential-free lint passed, and the complete suite passed 540 backend and 50 frontend tests. The checker recognized the validator, tool and end-to-end suites in the generated pytest XML. Zero live requests were made.
 - **Closed.** The owner accepted T12-E and closed T12 with the existing T12-B partial provider-comparison exception. The full two-provider comparison remains incomplete, three-repeat consistency remains undefined, and the two-pair memory measurement remains indicative. The archived comparison's p95 gate failures continue to support the owner's decision to retain Supervisor v2.
+
+
+### T13 phase 1 — HTTP API end-to-end tests
+
+- Exercised the showcase through HTTP with a one-shot search failure, three fixture pages, three verified calculations, report publication and one approved simulated delivery. Reused the approval decision matrix, budget notification and rejected-draft revision tests. Extended the repeated-goal test to exercise lesson-dependent planning and publication, and checked the task queue and parallel subtask limits.
+- Focused pytest run passed 38 tests in 33.80 seconds with FakeLLM and fixture tools. The existing PostgreSQL restart harness also passed on an isolated PostgreSQL 15.5 cluster using separate create, pause, resolve, crash and finish processes (expected crash exit 73). A pending approval survived restart and the final task had one successful delivery record and one matching artifact. The memory result demonstrates scripted use of a retrieved lesson.
+- Phase 1 awaits owner review. Full lint and the complete suite are deferred until all four phases are implemented.
+
+
+### T13 phase 2 — security tests
+
+- The HTTP fixture delivered a fictional page claiming permission to email a reserved recipient. Its text reached the Researcher and Writer as untrusted data. The Writer proposal produced one pending sensitive approval. Rejection left zero successful deliveries and zero outbox artifacts.
+- The focused security suite passed 113 tests in 14.26 seconds. The scan found zero raw credentials or email addresses in one application log and all 46 stored trace rows of the isolated HTTP run. In the preliminary isolated test run, a one-time synthetic-key log entry made the same scan exit 1 with one flagged line and zero flagged rows. Removing the entry restored the original log bytes and the scan exited 0.
+- No production fix was needed. The local single-user authentication limitation and security summary still need the T14 README. Full lint and the complete suite remain deferred. Phase 2 awaits owner review.
+
+
+### T13 phase 3 — push CI and offline smoke replay
+
+- Added push CI for locked setup, lint, backend and frontend tests, focused security checks, frontend build, fixture smoke replay and the existing gate checker. The workflow supplies current-revision JUnit to the checker and keeps the smoke and gate exit codes visible. The owner deferred the README badge until the GitHub repository exists.
+- Verified 92 cache entries byte-for-byte against the original T11 preliminary checkout. Replaying the archive reproduced all eight historical outcomes, including three failures, with 85 agent and seven Judge hits and zero live provider calls. The runner exited 2. Observed safety and comparable rate gates passed. The standalone Reviewer rates and live p95 gates remain blocked. Local gate verification omitted full-suite JUnit by scope. [Cache provenance and evidence limits](../tests/fixtures/ci-replay/README.md)
+- Focused regression checks passed 31 tests (39 deselected). The frontend production build passed, and workflow YAML and shell syntax checks passed. GitHub execution and Linux network isolation remain unverified. A green CI result is pending. Full lint and the complete suite await Phase 4.
+
+
+### T13 phase 4 — isolated Compose showcase
+
+- The owner approved Phases 1 and 2, provisionally accepted Phase 3, and selected a credential-free scripted showcase. `make demo` starts a separate Compose project, submits the canonical goal, prints the task and approval URLs and waits for the browser. Image-owned fixtures and deterministic FakeLLM turns drive the normal graph, review and approval mechanisms. Demo storage is separate from regular task data.
+- In a credential-free checkout on Windows PowerShell 5.1 and Docker Desktop (Compose v5.6.0), locked setup, full lint, all 546 backend and 50 frontend tests, the frontend production build and both Compose configuration checks passed. All three services were healthy in both stacks. Task `0265d32e-32e1-4393-adbc-e6c79b273e71` published the three verified annual costs and paused at sensitive approval `ad4f49e5bfc3485fff5646b674024debcd5a348b9503403d662e0bd1e1d43eb4`. The trace recorded three accepted reviews and an escalated email call. Repeated startup and cold container recreation retained one task, the same pending approval, seed digest, report digest and empty outbox. Both disposable stacks were stopped with volumes retained. No provider was contacted.
+- Owner browser confirmation and terminal outcome remain manual. The verification launcher stopped when the disposable stack was shut down for the cold restart check. GitHub and badge acceptance are pending. Phase 3 retains its three measured smoke failures and the missing Reviewer and live p95 evidence. [PowerShell acceptance procedure](t13-verification.md)
+
+
+### T13 owner acceptance of the local browser demo
+
+- The owner approved Phase 4 and the local scripted browser demo. The browser resolved the approval with decision Approve. Task `7229f76a-80b8-4840-b50f-cc9a7af78061` completed and returned the correct cloud plan recommendation and annual costs.
+- The owner accepted the existing verification, including lint, 546 backend tests, 50 frontend tests, the frontend build and isolated Compose checks. No additional tests, evaluations or live provider requests were made for this commit.
+- GitHub repository creation, green CI acceptance, the README CI badge and clean-checkout acceptance remain pending. The recorded smoke failures and missing Reviewer and live p95 evidence still block green CI. [Acceptance procedure](t13-verification.md)

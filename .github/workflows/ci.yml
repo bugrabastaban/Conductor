@@ -1,0 +1,78 @@
+name: CI
+on: [push]
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.14.0'
+      - name: Install locked dependencies and verified local embedding weights
+        run: |
+          python -m pip install uv==0.13.6
+          UV_PYTHON="$(command -v python)" make setup
+          model="$HOME/.cache/chroma/onnx_models/all-MiniLM-L6-v2"
+          mkdir -p "$model"
+          curl --fail --location --silent --show-error --output "$RUNNER_TEMP/model.tar.gz" \
+            https://chroma-onnx-models.s3.amazonaws.com/all-MiniLM-L6-v2/onnx.tar.gz
+          echo "913d7300ceae3b2dbc2c50d1de4baacab4be7b9380491c27fab7418616a16ec3  $RUNNER_TEMP/model.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/model.tar.gz" -C "$model"
+      - name: Backend and frontend lint and type checks
+        shell: bash .github/ci/offline.sh {0}
+        run: make lint
+      - name: Backend and frontend tests
+        shell: bash .github/ci/offline.sh {0}
+        run: PYTEST_ADDOPTS='--junitxml=.cache/ci-tests.xml' make test
+      - name: Security checks
+        shell: bash .github/ci/offline.sh {0}
+        run: |
+          .venv/bin/python -m pytest -q tests/test_security_http.py tests/test_tools_network.py \
+            tests/test_tools_workspace.py tests/test_tools_executor.py tests/test_sensitive_scope.py
+      - name: Frontend production build
+        shell: bash .github/ci/offline.sh {0}
+        run: npm --prefix frontend run build
+      - name: Replay eight dev tasks with fixture tools
+        id: smoke
+        shell: bash .github/ci/offline.sh {0}
+        run: |
+          echo "c3ea60199a645fc6dbb45905e1bb252b8db64ed6dd2d5b3092eafd6ddebd54a8  tests/fixtures/ci-replay/smoke.zip" | sha256sum --check
+          mkdir .cache/eval-calls
+          unzip -q tests/fixtures/ci-replay/smoke.zip -d .cache/eval-calls
+          find reports -maxdepth 1 -name '*_tasks.json' | sort > .cache/before
+          status=0
+          make eval-smoke || status=$?
+          find reports -maxdepth 1 -name '*_tasks.json' | sort > .cache/after
+          mapfile -t new < <(comm -13 .cache/before .cache/after)
+          [[ ${#new[@]} == 1 ]]
+          cp "${new[0]}" .cache/ci-smoke.json
+          exit "$status"
+      - name: Regression gates against the recorded replay control
+        if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
+        shell: bash .github/ci/offline.sh {0}
+        run: |
+          status=0
+          .venv/bin/python -m eval.gate_check tests/fixtures/ci-replay/control.json \
+            .cache/ci-smoke.json --test-results .cache/ci-tests.xml \
+            --test-revision "$(git rev-parse HEAD)" --json > .cache/ci-gates.json || status=$?
+          cat .cache/ci-gates.json
+          exit "$status"
+      - name: Preserve test and replay evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-evidence
+          include-hidden-files: true
+          path: |
+            .cache/ci-tests.xml
+            .cache/ci-smoke.json
+            .cache/ci-gates.json

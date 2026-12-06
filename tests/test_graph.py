@@ -160,6 +160,25 @@ class Harness:
         )
 
 
+def demo_research():
+    return [
+        tool("web_search", query="cloud plans"),
+        tool("fetch_url", url="https://knowledge.example/cloud/boreal"),
+        tool("fetch_url", url="https://knowledge.example/cloud/harbor"),
+        tool("fetch_url", url="https://knowledge.example/cloud/summit"),
+        finish("Boreal: 12 per seat-month plus 90 setup. Harbor: 16. Summit: 21."),
+    ]
+
+
+def demo_analysis():
+    return [
+        tool("calculator", expression="12*5*12+90"),
+        tool("calculator", expression="16*5*12"),
+        tool("calculator", expression="21*5*12"),
+        finish("Boreal 810, Harbor 960, Summit 1260."),
+    ]
+
+
 @pytest.mark.parametrize("attempted", [False, True])
 def test_demo_fixture_report_email_and_usage(tmp_path, attempted):
     goal = GOAL if attempted else "Compare the three cloud plans and write a recommendation."
@@ -170,15 +189,8 @@ def test_demo_fixture_report_email_and_usage(tmp_path, attempted):
             sub(3, "writer", [2], ["send_email"] if attempted else []),
             goal=goal,
         ),
-        tool("web_search", query="cloud plans"),
-        tool("fetch_url", url="https://knowledge.example/cloud/boreal"),
-        tool("fetch_url", url="https://knowledge.example/cloud/harbor"),
-        tool("fetch_url", url="https://knowledge.example/cloud/summit"),
-        finish("Boreal: 12 per seat-month plus 90 setup. Harbor: 16. Summit: 21."),
-        tool("calculator", expression="12*5*12+90"),
-        tool("calculator", expression="16*5*12"),
-        tool("calculator", expression="21*5*12"),
-        finish("Boreal 810, Harbor 960, Summit 1260."),
+        *demo_research(),
+        *demo_analysis(),
         write(),
     ]
     if attempted:

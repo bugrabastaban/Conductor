@@ -1,0 +1,27 @@
+# Use with -p conductor-showcase and docker-compose.yml (Docker Compose 2.24.4+).
+services:
+  postgres:
+    ports: !reset []
+    environment:
+      POSTGRES_PASSWORD: showcase-local
+  backend:
+    command: ["/app/.venv/bin/uvicorn", "conductor.showcase:app", "--host", "0.0.0.0", "--port", "8000"]
+    env_file: !reset []
+    environment: !override
+      POSTGRES_HOST: postgres
+      POSTGRES_PASSWORD: showcase-local
+      CACHE_DIR: /app/.cache/calls
+    ports: !reset []
+    volumes: !override
+      - showcase-workspace:/app/workspace
+      - call-cache:/app/.cache/calls
+  frontend:
+    networks: [default, browser]
+    ports: !override
+      - "127.0.0.1:${SHOWCASE_PORT:-5174}:80"
+volumes:
+  showcase-workspace:
+networks:
+  default:
+    internal: true
+  browser: {}
